@@ -34,8 +34,8 @@ Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
   (27 scenes at 160x120 and 6 at full size; `scripts/verify.py --determinism`).
 - Not yet done: a comparison with the official x86-64 binary's own output. 35 files have no
   reference at all. [`verify/ci/`](verify/ci/README.md) holds a kit to capture those references
-  on an x86-64 Linux machine (`capture.sh`, `math_probe.py` and an inactive GitHub Actions
-  draft).
+  on an x86-64 Linux machine (`capture.sh`, `math_probe.py`), and the `capture-reference`
+  GitHub Actions workflow runs it by hand.
 
 ## Speed
 

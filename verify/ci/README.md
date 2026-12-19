@@ -12,7 +12,8 @@ Files here:
   `math_probe.py run`, and writes `verify/refs/linux-<version>/` and a `.tar.gz` of it.
 - `math_probe.py`: sin, cos, tan, asin, acos, atan, atan2, exp, log and pow on about 18,000
   inputs, through Bob's `print()`, which writes each f64 exactly.
-- `capture-reference.yml`: a GitHub Actions draft that runs `capture.sh` (see below).
+- [`.github/workflows/capture-reference.yml`](../../.github/workflows/capture-reference.yml): a
+  GitHub Actions workflow that runs `capture.sh` (see below).
 
 ## On your own x86-64 Linux machine
 
@@ -26,9 +27,9 @@ Bring back `verify/refs/linux-<version>.tar.gz`.
 
 ## With GitHub Actions
 
-Move `capture-reference.yml` to `.github/workflows/`, push it, and start it from the Actions tab
-(it only runs by hand). Then download the artifact `bob-reference-linux-<version>`. It needs no
-secrets and gets a read-only token.
+Start `capture-reference` from the Actions tab, or with `gh workflow run capture-reference.yml`
+(it only runs by hand). Then download the artifact `bob-reference-linux-<version>`, for example
+with `gh run download <run id> -n bob-reference-linux-<version> --dir verify/refs/linux-<version>`. It needs no secrets and gets a read-only token.
 
 ## Comparing on the Mac
 

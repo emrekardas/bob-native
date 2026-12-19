@@ -1,5 +1,3 @@
-# DRAFT, inert here. To use it, move it to .github/workflows/ (a human decision, see README.md).
-#
 # Captures a reference from Bob's official Linux binary (upstream dist/bob-linux-x86_64 at
 # UPSTREAM_REF) on a GitHub-hosted x86-64 runner, for scripts/verify.py --ref and
 # verify/ci/math_probe.py check on the Mac. All the work is in verify/ci/capture.sh, the same

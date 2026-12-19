@@ -3,9 +3,12 @@
 #
 #   scripts/update.sh              rebuild from the ref in UPSTREAM_REF
 #   scripts/update.sh --latest     move UPSTREAM_REF to upstream main first
+#   scripts/update.sh --latest-rattle  move RATTLE_REF to Rattle's main first (changes the math
+#                                      library, so geometry can change: do it on purpose)
 #   scripts/update.sh --no-install stop after verification
 #
-# Steps: fetch upstream (+ vendor skill/MCP) -> translate Rattle to Rust (scripts/port.py)
+# Steps: fetch upstream (+ vendor skill/MCP, + Rattle if RATTLE_REF exists)
+#        -> translate Rattle to Rust (scripts/port.py, then scripts/port_rattle_math.py if present)
 #        -> cargo build --release -> verify against upstream (scripts/verify.py) -> install.
 # Any failing step stops the run; nothing is installed unless verification passes.
 set -euo pipefail
@@ -19,8 +22,9 @@ install=1
 for arg in "$@"; do
   case "$arg" in
     --latest) fetch_args+=(--latest) ;;
+    --latest-rattle) fetch_args+=(--latest-rattle) ;;
     --no-install) install=0 ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "update: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -39,6 +43,11 @@ scripts/fetch_upstream.sh ${fetch_args[@]+"${fetch_args[@]}"}
 
 step "2/5 translate Rattle -> Rust (scripts/port.py)"
 python3 scripts/port.py
+if [ -e scripts/port_rattle_math.py ]; then
+  need RATTLE_REF "the Rattle commit that scripts/port_rattle_math.py ports from"
+  echo "--- Rattle elementary math (scripts/port_rattle_math.py)"
+  python3 scripts/port_rattle_math.py
+fi
 
 step "3/5 build (cargo build --release)"
 (cd crate && cargo build --release)
@@ -55,6 +64,8 @@ else
   step "5/5 install skipped (--no-install)"
 fi
 
-step "done: upstream $(git -C .upstream/bob rev-parse --short HEAD)"
-git status --short -- UPSTREAM_REF crate vendor || true
+rattle_note=""
+[ -d .upstream/rattle/.git ] && rattle_note=", rattle $(git -C .upstream/rattle rev-parse --short HEAD)"
+step "done: bob $(git -C .upstream/bob rev-parse --short HEAD)$rattle_note"
+git status --short -- UPSTREAM_REF RATTLE_REF crate vendor || true
 echo "Review the diff above and commit it."

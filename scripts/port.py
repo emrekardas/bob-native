@@ -190,6 +190,11 @@ STD_SAME_AS_RUST = {
     "std::ops::Add", "std::ops::AddAssign", "std::ops::Div", "std::ops::DivAssign", "std::ops::Mul",
     "std::ops::MulAssign", "std::ops::Neg", "std::ops::Rem", "std::ops::Sub", "std::ops::SubAssign",
     "std::process::exit",
+    # Rattle's Rc (library/std/src/rc.rt): `new`, `clone` (shares, counts) and `Deref` as Rust's.
+    # Its README's differences (== compares contents, dyn/Weak details, abort on a full count) are
+    # in parts Bob doesn't use: lang.rt keeps user functions as Vec<Rc<Func>>, clones and reads them.
+    "std::rc::Rc",
+    "std::rc::Rc::new",
     "std::thread::available_parallelism",
     "std::time::Instant::now",
 }

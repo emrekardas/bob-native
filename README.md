@@ -15,6 +15,15 @@ endorsed by Bob's author. For Bob itself (the language, examples, issues), go up
 Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
 `scripts/update.sh --no-install`:
 
+- **Same output as the official binary.** The `capture-reference` workflow ran upstream's
+  `dist/bob-linux-x86_64` (`bob 0.1.3`, sha256 `d3d0ffe9c5f9…`) on a GitHub-hosted AMD EPYC 7763
+  and captured its results. Against that capture (`scripts/verify.py --ref <capture> --render-smoke`):
+  PASS 135, XPASS 7, no failures, and every file has a reference.
+  - All 818 numeric values compared are bit-identical. The 4 within tolerance are against
+    upstream's older `bob 0.1.0` figures (largest relative difference 5.7e-16), not the capture.
+  - All 67 small renders are pixel-identical. 7 more scenes need HDR pictures that upstream
+    downloads separately, so neither binary rendered them.
+  - `verify/ci/math_probe.py check`: all 18,538 elementary-function results are bit-identical.
 - `bob version` and `bob spec` work; `spec` is identical to the text in upstream's `src/lang.rt`.
 - `scripts/verify.py`: PASS 100, XPASS 7, NOREF 35, no failures.
   - XPASS: the known-bug reproductions in upstream's `bench/regress/` now pass.
@@ -32,10 +41,9 @@ Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
 - Upstream's MCP server test (`tools/mcp/test_mcp.py`): 44 of 44 checks pass.
 - Renders are deterministic: two runs, and runs with 1, 3 and 7 threads, give byte-identical PNGs
   (27 scenes at 160x120 and 6 at full size; `scripts/verify.py --determinism`).
-- Not yet done: a comparison with the official x86-64 binary's own output. 35 files have no
-  reference at all. [`verify/ci/`](verify/ci/README.md) holds a kit to capture those references
-  on an x86-64 Linux machine (`capture.sh`, `math_probe.py`), and the `capture-reference`
-  GitHub Actions workflow runs it by hand.
+- The capture is not committed (12 MB). [`verify/ci/`](verify/ci/README.md) holds the kit to
+  make it again: `capture.sh` and `math_probe.py` on any x86-64 Linux machine, or the
+  `capture-reference` GitHub Actions workflow, which takes about half a minute.
 
 ## Speed
 
@@ -66,8 +74,8 @@ found by verification.
   Rattle's own implementation, at the commit in `RATTLE_REF`, and `scripts/verify.py` checks with
   `nm -u` that the binary imports none of libm's. It is not known which Rattle commit the official
   binary was built with. The table constants in upstream's `dist` binary match the pinned commit
-  exactly, but that is indirect evidence. The output has not yet been compared directly with the
-  official x86 build's.
+  exactly, and `verify/ci/math_probe.py` finds no difference from the official binary's results
+  on 18,538 inputs.
 - **Panics.** Both builds abort without unwinding and print the same `panicked: ...` message. The
   official build dies by `SIGILL` (exit status 132 in a shell), and this one by `SIGABRT` (134).
 - **Write errors.** `cli` names a failed write to standard output by its Linux error number (5,

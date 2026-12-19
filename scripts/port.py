@@ -89,7 +89,10 @@ def code_mask(text):
         elif c == "'":
             # A char literal ('a', '\n', '\u{1F600}', b'x') or a lifetime ('a, 'static).
             if i + 1 < n and text[i + 1] == "\\":
-                j = text.find("'", i + 2)
+                # Search after the escaped character, so that '\'' and '\\' end at their own quote.
+                j = text.find("'", i + 3)
+                if j < 0:
+                    raise PortError("unterminated char literal")
                 blank(i, j + 1)
                 i = j + 1
             elif i + 2 < n and text[i + 2] == "'":
@@ -129,7 +132,8 @@ def balanced_end(mask, open_at):
 # new Rattle construct stops the port instead of slipping through.
 
 # Attributes that mean the same in Rust and pass through unchanged.
-RUST_ATTRIBUTES = {"inline", "derive", "cold", "allow", "doc", "cfg", "must_use", "repr", "test"}
+RUST_ATTRIBUTES = {"inline", "derive", "cold", "allow", "doc", "must_use", "repr", "test"}
+# Not `cfg` or `cfg_attr`: upstream's are written for x86_64-linux, and on macOS one could drop code silently.
 
 # Derives Rust has. `Drop` is handled separately (see RULES).
 RUST_DERIVES = {"Clone", "Copy", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"}
@@ -179,7 +183,9 @@ STD_SAME_AS_RUST = {
     "std::io::stdout",
     "std::mem::swap",
     "std::mem::take",
-    "std::ops::",  # followed by a `{...}` list of operator traits
+    "std::ops::",  # followed by a `{...}` list, whose names must each be one of these:
+    "std::ops::Add", "std::ops::AddAssign", "std::ops::Div", "std::ops::DivAssign", "std::ops::Mul",
+    "std::ops::MulAssign", "std::ops::Neg", "std::ops::Rem", "std::ops::Sub", "std::ops::SubAssign",
     "std::process::exit",
     "std::thread::available_parallelism",
     "std::time::Instant::now",
@@ -285,6 +291,9 @@ def port_attributes(text, mask, name):
                     edits.append((m.start(), end, f"#[derive({', '.join(kept)})]"))
                 else:
                     edits.append(comment_span(text, mask, m.start(), end, "Rust types are always droppable"))
+        elif attr in ("cfg", "cfg_attr"):
+            raise PortError(f"{name}: conditional compilation {body!r} may mean something else on macOS; "
+                            "check it by hand and handle it here")
         elif attr not in RUST_ATTRIBUTES:
             raise PortError(f"{name}: unknown attribute {body!r}")
     return edits
@@ -306,10 +315,51 @@ def port_ghost_and_contracts(text, mask, name):
 
 
 STD_PATH_RE = re.compile(r"\b(?:std|core|alloc)::[A-Za-z_][A-Za-z0-9_:]*")
+STD_GROUP_RE = re.compile(r"\b(?:std|core|alloc)::(?:[A-Za-z_][A-Za-z0-9_]*::)*\{")
+
+
+def std_group_paths(mask, open_at, prefix, name):
+    """Every full path a `use std::a::{b, c::{d, e as f}, self}` group names, so each is checked."""
+    end = balanced_end(mask, open_at)
+    body, paths, depth, start = mask[open_at + 1:end - 1], [], 0, 0
+    items = []
+    for k, ch in enumerate(body + ","):
+        if ch in "{([":
+            depth += 1
+        elif ch in "})]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            items.append(body[start:k].strip())
+            start = k + 1
+    for item in items:
+        if not item:
+            continue
+        item = re.sub(r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*$", "", item)
+        if "{" in item:
+            sub = item.index("{")
+            sub_prefix = prefix + item[:sub].strip()
+            paths += std_group_paths(item, sub, sub_prefix, name)
+        elif item == "self":
+            paths.append(prefix[:-2])
+        elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*", item):
+            paths.append(prefix + item)
+        else:
+            # A glob (`*`) or anything else would bring in names nobody checked.
+            raise PortError(f"{name}: cannot check {item!r} in grouped import {prefix}{{...}}")
+    return paths
 
 
 def port_std_paths(text, mask, name):
     edits = []
+    # A grouped import hides its paths from STD_PATH_RE (`std::{num::MaybeNan}` matches nothing), so
+    # each path in the group is checked here; one that must be rewritten has to be written out in full.
+    for m in STD_GROUP_RE.finditer(mask):
+        for path in std_group_paths(mask, m.end() - 1, m.group(0)[:-1], name):
+            if path in STD_REWRITES or any(path.startswith(k + "::") for k in STD_REWRITES):
+                raise PortError(f"{name}: {path!r} must be rewritten, so import it by its full path, not in a group")
+            if path not in STD_SAME_AS_RUST:
+                raise PortError(f"{name}: library path {path!r} (in a grouped import) is not checked against "
+                                "Rust's std; add it to STD_SAME_AS_RUST or STD_REWRITES after checking")
     for m in STD_PATH_RE.finditer(mask):
         path = m.group(0)
         if path in STD_REWRITES:
@@ -322,6 +372,14 @@ def port_std_paths(text, mask, name):
 
 def port_bounds(text, mask, name):
     edits = []
+    # A first or only bound (`T: Drop`, `dyn Unconditional + Fn()`) is an error, not removed: Rust would read
+    # `T: Drop` as "has a destructor", and removing it would need a real parse of the bound list to stay valid.
+    for m in re.finditer(r"(?:(?<!:):(?!:)|\bdyn\b|\bimpl\b)\s*(" + "|".join(sorted(BOUNDS_TO_DROP))
+                         + r")\b(?!\s*(?:::|<|\(|for\b))", mask):
+        at = m.start(1)
+        line = text[text.rfind("\n", 0, at) + 1:(text.find("\n", at) + 1 or len(text) + 1) - 1]
+        raise PortError(f"{name}:{text.count(chr(10), 0, at) + 1}: Rattle-only bound {m.group(1)!r} in first "
+                        f"place: {line.strip()!r}; move it after another bound or handle it here")
     for m in re.finditer(r"\s*\+\s*(" + "|".join(sorted(BOUNDS_TO_DROP)) + r")\b(?!\s*(?:::|<|\())", mask):
         edits.append((m.start(), m.end(), ""))
     return edits
@@ -337,8 +395,13 @@ def check_leftovers(text, name):
         for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", line):
             if word in RATTLE_KEYWORDS:
                 raise PortError(f"{name}:{lineno}: Rattle word {word!r} left in code: {text.split(chr(10))[lineno - 1]!r}")
-        if re.search(r"&\s*pin\b|\bextern\s+\"Rattle\"", line):
+        if re.search(r"&\s*pin\b", line):
             raise PortError(f"{name}:{lineno}: Rattle-only construct: {line.strip()!r}")
+    # The ABI name is a string, which the mask blanks, so `extern "Rattle"` is looked for in the text, at an
+    # `extern` that is code.
+    for m in re.finditer(r'\bextern\s+"Rattle"', text):
+        if mask[m.start():m.start() + 6] == "extern":
+            raise PortError(f"{name}:{text.count(chr(10), 0, m.start()) + 1}: Rattle-only construct: extern \"Rattle\"")
 
 
 def port_file(text, name, ref, is_main):

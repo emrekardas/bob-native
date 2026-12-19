@@ -18,6 +18,21 @@ endorsed by Bob's author. For Bob itself (the language, examples, issues), go up
 
 Until those sections are filled in, treat this build as unverified.
 
+## Known differences from the official build
+
+These follow from how the two builds are made, and are confirmed in the sources. Others may be
+found by verification.
+
+- **Elementary functions** (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`,
+  `powf`, `powi`). Rattle computes them with its own software implementation, within one unit in
+  the last place of the true value. This build calls macOS's math library. Results can differ in
+  the last bits, and so can the numbers and pixels computed from them.
+- **Panics.** Both builds abort without unwinding and print the same `panicked: ...` message. The
+  official build dies by `SIGILL` (exit status 132 in a shell), and this one by `SIGABRT` (134).
+- **Write errors.** `cli` names a failed write to standard output by its Linux error number (5,
+  11, 28, 32). Numbers 5, 28 and 32 mean the same on macOS. A "resource temporarily unavailable"
+  error, which is 35 on macOS, gets the generic message `failed printing to stdout`.
+
 ## Requirements
 
 - An Apple Silicon Mac.

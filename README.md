@@ -22,13 +22,39 @@ Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
     `bench/photoreal`, 3 `docs/render_compare/equal_time`). They are only checked to run without
     errors.
   - Numeric references: 33 bit-identical, 4 within tolerance (largest relative difference
-    5.7e-16), 0 failing. The references were made with `bob 0.1.0`.
+    5.7e-16), 0 failing. The references were made with `bob 0.1.0`. The cause of the 4
+    differences has not been isolated. A candidate is the later upstream change e473757
+    ("rotations by multiples of 90 degrees are exact").
   - Render reference (`docs/render_compare/scene.pipe`): PSNR 36.4 dB.
   - No libm transcendental is imported (`nm -u`).
 - `scripts/test_rattle_math.py`: the ported math gives the correctly rounded result, or one within
   Rattle's documented bound, for every input tested; `powi` matches Rattle's algorithm bit for bit.
 - Upstream's MCP server test (`tools/mcp/test_mcp.py`): 44 of 44 checks pass.
-- Speed against upstream (Docker and native Linux): TODO, to be filled in from `scripts/bench.py`.
+- Renders are deterministic: two runs, and runs with 1, 3 and 7 threads, give byte-identical PNGs
+  (27 scenes at 160x120 and 6 at full size; `scripts/verify.py --determinism`).
+- Not yet done: a comparison with the official x86-64 binary's own output. 35 files have no
+  reference at all. [`verify/ci/`](verify/ci/README.md) holds a kit to capture those references
+  on an x86-64 Linux machine (`capture.sh`, `math_probe.py` and an inactive GitHub Actions
+  draft).
+
+## Speed
+
+Measured on an Apple M5 Pro (18 cores) on 2026-12-19; details in
+[`verify/BENCH.md`](verify/BENCH.md). The upstream figures come from upstream's `bench/results`,
+taken on a 4-core Xeon at 2.1 GHz under Linux with `bob 0.1.0`. That is different hardware, OS
+and Bob version, so the ratios are a rough guide, not a like-for-like comparison.
+
+- Modelling (`eval_ms`, inside the process), over 32 tasks: 2.05x faster (geometric mean).
+- Whole process (`eval --out x.glb`, wall time): 0.91x, so slightly slower overall. Starting a
+  process takes about 2.5 ms on macOS, against 0.97 ms on upstream's Linux machine. Small tasks
+  are therefore slower end to end, and the larger ones are faster: `pipe_tee` is 1.60x.
+- Render: `docs/render_compare/scene.pipe` at 640x480 and 16 samples per pixel takes 151 ms.
+  Upstream gives about 2.4 s for it, on a loaded 4-core machine.
+
+The binary is built for Rust's default `aarch64-apple-darwin` CPU, `apple-m1`: building with
+`-C target-cpu=apple-m1` gives a byte-identical binary, so it runs on any Apple Silicon Mac.
+`-C target-cpu=native` was measured too. Its difference was within the noise (0.9% slower), so it
+is not used.
 
 ## Known differences from the official build
 
@@ -62,8 +88,20 @@ scripts/update.sh
 ```
 
 This fetches Bob at the commit in `UPSTREAM_REF` and Rattle at the commit in `RATTLE_REF`,
-translates them, builds the result, tests and verifies it, and installs it as `~/.local/bin/bob`. Use `scripts/update.sh --no-install` to stop before
-installing. Make sure `~/.local/bin` is on your `PATH`.
+translates them, builds the result, tests and verifies it, and installs it as `~/.local/bin/bob`.
+Make sure `~/.local/bin` is on your `PATH`.
+
+To build and verify first and install afterwards:
+
+```sh
+scripts/update.sh --no-install
+scripts/install.sh
+```
+
+`scripts/install.sh` copies `crate/target/release/bob` to `~/.local/bin/bob`, or to
+`$BOB_INSTALL_DIR/bob` when that is set. If an earlier, non-native `bob` is there, it keeps a copy
+as `bob.pre-native.bak`. It warns when the folder is not on `PATH`, or when another `bob` comes
+first.
 
 Do not run upstream's `tools/install.sh` for this build: it installs the Docker-based version.
 
@@ -114,6 +152,8 @@ Moving it is a separate, deliberate step: `scripts/update.sh --latest-rattle`.
 | `crate/src/rattle_math/` | Rattle's elementary math in Rust. Generated. |
 | `crate/mathcheck/` | A small test harness built from the same `rattle_math` sources as Bob. |
 | `scripts/verify.py`, `verify/` | Checks the native build against upstream Bob. |
+| `verify/BENCH.md` | The latest speed measurements, against upstream's published figures. |
+| `verify/ci/` | A kit to capture reference output from the official binary on x86-64 Linux. |
 | `verify/extra/` | Extra test scripts and their expected results, such as the cases from upstream issue #34. |
 | `scripts/bench.py` | Speed comparisons. |
 | `scripts/update.sh` | The one-command update pipeline. |

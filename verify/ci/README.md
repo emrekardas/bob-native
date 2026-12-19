@@ -14,6 +14,13 @@ Files here:
   inputs, through Bob's `print()`, which writes each f64 exactly.
 - [`.github/workflows/capture-reference.yml`](../../.github/workflows/capture-reference.yml): a
   GitHub Actions workflow that runs `capture.sh` (see below).
+- `bench.sh` and [`.github/workflows/bench-x86.yml`](../../.github/workflows/bench-x86.yml): a
+  same-machine speed comparison. On one x86-64 Linux machine it captures the official binary's
+  results, builds the port for x86-64 and x86-64-v3, checks both builds give those results, times
+  all three with `scripts/bench.py --render` (the official binary twice, first and last, as a drift
+  check) and writes `compare.md` with `scripts/bench_compare.py`. Start it with
+  `gh workflow run bench-x86.yml`; the comparison is on the run's summary page and in the
+  `bob-bench-x86` artifact.
 
 ## On your own x86-64 Linux machine
 

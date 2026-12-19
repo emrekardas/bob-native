@@ -17,6 +17,10 @@ photoreal) and docs/render_compare/, and checks:
   * verify/extra/*.pipe: bit-exact against verify/extra/expected.json (x86 values from upstream issue #34);
   * `nm -u` of the binary imports no libm transcendental (_sin _cos ... _pow, ___powidf2, _exp2 ...);
     --no-libm-check turns it off, --libm-allow SYM tolerates one symbol;
+  * --determinism: every scene rendered twice (--det-size, --det-spp), PNGs must be byte-identical;
+  * --capture also records every part as a lossless OBJ (sha256, gzipped copy if small, else the first
+    --obj-head vertex lines); --ref then checks every vertex: sha first, else the first differing
+    vertex (object, index, ulp). A math_probe.json in the ref dir is checked with verify/ci/math_probe.py;
   * with --ref DIR (made by --capture on a machine that runs the official Linux binary): every
     geometry field (V, F, tris, WT, NM, B, components, g, vol, area, bbox) of every part of every
     file, and PSNR of every smoke render captured with --render-smoke.
@@ -34,7 +38,7 @@ verify/out/run-<time>/, scratch files in its tmp/). Bob runs with the upstream r
 directory (scripts name assets relative to it) but never writes there.
 Exit status: 0 all good, 1 any FAIL / XPASS (--strict-regress) / unexpected error, 2 setup error.
 """
-import argparse, datetime, fnmatch, glob, hashlib, json, math, os, re, shutil, struct, subprocess, sys, time, zlib
+import argparse, datetime, fnmatch, glob, gzip, hashlib, json, math, os, re, shutil, struct, subprocess, sys, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -582,6 +586,20 @@ def render_checks(R, rel, src, tmp, up, args, captured):
             res.append(C("white furnace", st, f"mean sRGB {mean:.2f} (want 188 +-{args.furnace_tol}), min {min(px)} max {max(px)}, "
                                               f"{dev * 100:.2f}% of samples off by >{args.furnace_tol * 4}"))
             keep(png, args, rel, "furnace")
+    if args.determinism and "render(" in src:
+        pa, pb = os.path.join(tmp, "det_a.png"), os.path.join(tmp, "det_b.png")
+        cmd = ["eval", "--json", "--size", args.det_size, "--spp", str(args.det_spp), "--frames", "1", "--render"]
+        ra = R.run(cmd + [pa, src_path(up, rel)], R.render_timeout)
+        rb = R.run(cmd + [pb, src_path(up, rel)], R.render_timeout)
+        if ra["rc"] != 0 or rb["rc"] != 0 or not (os.path.exists(pa) and os.path.exists(pb)):
+            res.append(C("determinism", "skip" if missing_assets(up, src, rel) else "fail", f"exit {ra['rc']}/{rb['rc']}: {(ra['err'] or rb['err'])[-140:]}"))
+        else:
+            a, b = open(pa, "rb").read(), open(pb, "rb").read()
+            if a == b:
+                res.append(C("determinism", "pass", f"two {args.det_size} spp={args.det_spp} renders byte-identical"))
+            else:
+                v, d = psnr(png_decode(pa), png_decode(pb))
+                res.append(C("determinism", "fail", f"two renders differ: PSNR {v:.2f} dB {d}"))
     if args.render_smoke:
         png = os.path.join(tmp, "smoke.png")
         r = R.run(["eval", "--json", "--render", png, "--size", args.smoke_size, "--spp", str(args.smoke_spp),
@@ -706,15 +724,16 @@ def verify_file(R, args, refs, captured, group, rel):
                                                    f"{str(base.get('error') or cref.get('error'))[:160]}"))
         elif cref.get("ok"):
             ck += compare_parts(base, cref, args.rtol, args.atol, "captured")
+            ck += compare_obj(R, args, rel, cref, tmp)
         else:
             same = cref.get("error") == base.get("error")
             ck.append(C("captured ref error", "pass" if same else "soft", f"{base.get('error')!r} vs {cref.get('error')!r}"[:240]))
     if not args.no_render and (expects_error is False):
         ck += render_checks(R, rel, src, tmp, up, args, captured)
-    if not any(c["status"] in ("pass", "fail") for c in ck):
+    if not any(c["status"] in ("pass", "fail") for c in ck if c["check"] != "determinism"):
         if base is not None and base.get("ok"):
             ck.append(C("eval", "noref", f"ran ok ({len(base.get('parts', {}))} parts); no geometry reference"))
-    st = [c["status"] for c in ck]
+    st = [c["status"] for c in ck if c["check"] != "determinism" or c["status"] == "fail"]
     failed = "fail" in st
     if group == "regress":
         res["status"] = "XFAIL" if failed else "XPASS"
@@ -732,6 +751,121 @@ def verify_file(R, args, refs, captured, group, rel):
 
 
 # ------------------------------------------------------------------ capture / inventory
+def obj_export(R, rel, path_out, up):
+    """Every part (--scene) as OBJ: Bob writes f64 vertices in shortest round-trip form, so the
+    file is lossless. Returns the run result."""
+    return R.run(["eval", "--json", "--scene", "--out", path_out, src_path(up, rel)])
+
+
+def capture_obj(R, args, rel):
+    tmpd = os.path.join(args.capture, "tmp")
+    os.makedirs(tmpd, exist_ok=True)
+    o = os.path.join(tmpd, rel.replace("/", "__") + ".obj")
+    r = obj_export(R, rel, o, args.upstream)
+    if r["rc"] != 0 or not os.path.exists(o):
+        return {"obj_error": f"exit {r['rc']}: {r['err'][-160:]}"}
+    b = open(o, "rb").read()
+    os.unlink(o)
+    e = {"obj_sha256": hashlib.sha256(b).hexdigest(), "obj_bytes": len(b)}
+    z = gzip.compress(b, 9, mtime=0)
+    if len(z) <= args.obj_store_max_kb * 1024:
+        e["obj_gz"] = os.path.join("objs", rel + ".obj.gz")
+        dst = os.path.join(args.capture, e["obj_gz"])
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        open(dst, "wb").write(z)
+    else:
+        e["obj_head"] = obj_head(b.decode(), args.obj_head)
+    return e
+
+
+def obj_head(text, n):
+    """The object lines and the first n vertex lines (enough to locate an early difference)."""
+    out, k = [], 0
+    for line in text.splitlines():
+        if line.startswith("o "):
+            out.append(line)
+        elif line.startswith("v "):
+            if k < n:
+                out.append(line)
+            k += 1
+    return out
+
+
+def ord64(x):
+    i = struct.unpack("<q", struct.pack("<d", x))[0]
+    return i if i >= 0 else -(1 << 63) - i
+
+
+def ulps(a, b):
+    return abs(ord64(a) - ord64(b))
+
+
+def obj_first_diff(got, want, partial=False):
+    """First differing line of two OBJ texts, located by object name and vertex/face index;
+    plus how many vertex lines differ and by how many ulp at most (when the layouts agree)."""
+    gl, wl = got.splitlines(), want if isinstance(want, list) else want.splitlines()
+    if partial:  # want holds only 'o' lines and the first vertices
+        gl = obj_head("\n".join(gl), sum(1 for l in wl if l.startswith("v ")))
+    obj, vi, fi, first, nv, worst = "-", 0, 0, None, 0, 0
+    for n, (a, b) in enumerate(zip(gl, wl), 1):
+        if a.startswith("o "):
+            obj, vi, fi = a[2:], 0, 0
+        if a != b:
+            if a.startswith("v ") and b.startswith("v "):
+                xa, xb = [float(t) for t in a.split()[1:]], [float(t) for t in b.split()[1:]]
+                u = max(ulps(x, y) for x, y in zip(xa, xb))
+                worst, nv = max(worst, u), nv + 1
+                if first is None:
+                    first = f"object '{obj}' vertex {vi} (line {n}): {a[2:]} vs {b[2:]}, {u} ulp"
+            elif first is None:
+                first = f"object '{obj}' line {n}: {a[:80]!r} vs {b[:80]!r}"
+                break  # layouts diverge: later lines are not comparable
+        if a.startswith("v "):
+            vi += 1
+        elif a.startswith("f "):
+            fi += 1
+    if first is None and len(gl) != len(wl) and not partial:
+        first = f"{len(gl)} lines vs {len(wl)} in the reference"
+    return first, nv, worst
+
+
+def compare_obj(R, args, rel, cref, tmp):
+    """Captured OBJ: sha first; on a mismatch the first differing vertex and the ulp distance."""
+    if "obj_sha256" not in cref:
+        return [C("captured OBJ", "noref", "reference has no OBJ (older capture or --no-obj)")]
+    o = os.path.join(tmp, "got.obj")
+    r = obj_export(R, rel, o, args.upstream)
+    if r["rc"] != 0 or not os.path.exists(o):
+        return [C("captured OBJ", "fail", f"OBJ export failed: exit {r['rc']}: {r['err'][-160:]}")]
+    b = open(o, "rb").read()
+    if hashlib.sha256(b).hexdigest() == cref["obj_sha256"]:
+        return [C("captured OBJ", "pass", f"every vertex and face bit-identical ({len(b)} bytes, sha256 match)", diff=0.0)]
+    if cref.get("obj_gz"):
+        want, partial = gzip.decompress(open(os.path.join(args._ref_dir, cref["obj_gz"]), "rb").read()).decode(), False
+    elif cref.get("obj_head"):
+        want, partial = cref["obj_head"], True
+    else:
+        return [C("captured OBJ", "fail", "sha256 differs; reference keeps no OBJ text to locate the difference")]
+    first, nv, worst = obj_first_diff(b.decode(), want, partial)
+    return [C("captured OBJ", "fail", f"sha256 differs ({len(b)} vs {cref.get('obj_bytes')} bytes); first: {first or 'beyond the stored head'}; "
+                                     f"{nv} vertex line(s) differ{' in the stored head' if partial else ''}, max {worst} ulp",
+              diff=math.inf)]
+
+
+def math_probe_check(args):
+    probe = os.path.join(args.ref, "math_probe.json") if args.ref else None
+    if not probe or not os.path.exists(probe):
+        return None
+    tool = os.path.join(REPO, "verify", "ci", "math_probe.py")
+    if not os.path.exists(tool):
+        return C("math probe", "skip", "verify/ci/math_probe.py not found")
+    p = subprocess.run([sys.executable, "-I", tool, "check", "--bob", args.bob, "--ref", probe], capture_output=True, text=True)
+    lines = (p.stdout + p.stderr).strip().splitlines()
+    diffs = [l for l in lines if l.startswith("DIFF")]
+    return C("math probe (verify/ci/math_probe.py check)", "pass" if p.returncode == 0 else "fail",
+             (lines[-1] if lines else f"exit {p.returncode}") + ("; " + "; ".join(diffs[:3]) if diffs else ""))
+
+
 def capture(R, args, files):
     """Record this binary's eval JSON (and optional smoke renders) as a reference directory."""
     os.makedirs(os.path.join(args.capture, "renders"), exist_ok=True)
@@ -749,18 +883,29 @@ def capture(R, args, files):
             return rel, None
         d = R.eval_json(src_path(args.upstream, rel))
         e = {"ok": d.get("ok"), "error": d.get("error"), "parts": d.get("parts"), "log": d.get("log")}
+        if d.get("ok") and not args.no_obj:
+            e.update(capture_obj(R, args, rel))
         if args.render_smoke and d.get("ok") and check_line(src) is None:
             png = os.path.join(args.capture, "renders", rel.replace("/", "__") + ".png")
             R.run(["eval", "--json", "--render", png, "--size", args.smoke_size, "--spp", str(args.smoke_spp),
                    "--frames", "1", src_path(args.upstream, rel)], R.render_timeout)
         return rel, e
+    data["obj"] = None if args.no_obj else {"store_max_kb": args.obj_store_max_kb, "head_lines": args.obj_head}
     with ThreadPoolExecutor(args.jobs) as ex:
         for rel, e in ex.map(one, files):
             if e is not None:
                 data["files"][rel] = e
                 print(f"{'ok ' if e['ok'] else 'ERR'} {rel}")
+    shutil.rmtree(os.path.join(args.capture, "tmp"), ignore_errors=True)
     json.dump(data, open(os.path.join(args.capture, "reference.json"), "w"), indent=1, sort_keys=True)
+    fs = data["files"].values()
+    raw = sum(e.get("obj_bytes", 0) for e in fs)
+    gz = sum(os.path.getsize(os.path.join(args.capture, e["obj_gz"])) for e in fs if e.get("obj_gz"))
     print(f"wrote {args.capture}/reference.json ({len(data['files'])} files, {data['bob_version']}, {data['platform']})")
+    if not args.no_obj:
+        print(f"OBJ: {sum(1 for e in fs if e.get('obj_sha256'))} files, {raw / 1e6:.1f} MB raw; "
+              f"{sum(1 for e in fs if e.get('obj_gz'))} stored gzipped ({gz / 1e6:.1f} MB), "
+              f"{sum(1 for e in fs if e.get('obj_head'))} too big (sha + first {args.obj_head} v lines only)")
     return 0
 
 
@@ -834,6 +979,12 @@ def main():
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--strict-regress", action="store_true", help="XPASS in bench/regress fails the run")
     ap.add_argument("--keep-tmp", action="store_true")
+    ap.add_argument("--no-obj", action="store_true", help="--capture: skip the per-file OBJ (vertex-exact) record")
+    ap.add_argument("--obj-store-max-kb", type=int, default=4096, help="--capture: keep an OBJ gzipped if it compresses to at most this (default 4096)")
+    ap.add_argument("--obj-head", type=int, default=2000, help="--capture: vertex lines kept for an OBJ too big to store (default 2000)")
+    ap.add_argument("--determinism", action="store_true", help="render every scene twice and require byte-identical PNGs")
+    ap.add_argument("--det-size", default="160x120")
+    ap.add_argument("--det-spp", type=int, default=8)
     ap.add_argument("--no-libm-check", action="store_true", help="skip the nm -u check for libm transcendentals")
     ap.add_argument("--libm-allow", action="append", metavar="SYM", help="Mach-O symbol to tolerate, e.g. _exp2; repeatable")
     args = ap.parse_args()
@@ -877,6 +1028,10 @@ def main():
         i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
         top.append(C("bob spec", "fail", f"exit {s['rc']}, {len(a)} vs {len(b)} chars, first difference at {i}: {a[i:i + 40]!r} vs {b[i:i + 40]!r}"))
     top.append(libm_check(args))
+    args._ref_dir = args.ref
+    mp = math_probe_check(args)
+    if mp:
+        top.append(mp)
     top += cli_checks(R, args)
     if captured:
         top.append(C("captured ref", "pass" if captured.get("spec_sha256") == hashlib.sha256(s["out"].encode()).hexdigest() else "soft",

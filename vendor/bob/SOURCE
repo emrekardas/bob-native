@@ -1,0 +1,5 @@
+Copied verbatim by scripts/fetch_upstream.sh from https://github.com/bndrwe/bob
+ref:    0106c9e6c1b1622561986558a0d6a3c55e4204c0
+commit: 0106c9e6c1b1622561986558a0d6a3c55e4204c0
+paths:  skills/ tools/mcp/ LICENSE
+Do not edit these files by hand; rerun scripts/fetch_upstream.sh.

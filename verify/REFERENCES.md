@@ -20,6 +20,13 @@ Summary
   known to give wrong results). `scripts/verify.py --bob <linux bob> --capture DIR [--render-smoke]` on such a
   machine records a full reference that `--ref DIR` then compares field by field.
 
+Extra cases (verify/extra/, ours)
+- issue34_{a,b,c}.pipe: scripts copied verbatim from github.com/bndrwe/bob issue #34; expected values in
+  verify/extra/expected.json are the issue's qemu-x86_64 numbers (official bob 0.1.0 binary). Compared
+  bit-exact. b: V F T WT B NM C g vol area; c: V F T WT C g vol (issue gives no area/B/NM for c);
+  a: issue gives no numbers, so only a closed unit cube (WT C g vol=1) is checked.
+- readme_plate.pipe: the README plate example; the issue gives only watertight, components 1, genus 5.
+
 External downloads (not run)
 - examples/textures/fetch.sh: 6 JPEGs from raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/
   (hardwood2_{diffuse,bump,roughness}, brick_{diffuse,bump,roughness}), converted to .hdr by tools/totex.py
@@ -33,6 +40,10 @@ Per file
 ```
 bob version ref: 0.1.3 (src/cli.rt); bob spec ref: src/lang.rt SPEC (5088 chars)
 file                                                   geometry reference | other reference | external assets
+verify/extra/issue34_a.pipe                            verify/extra/expected.json (issue #34, bob 0.1.0 under QEMU), bit-exact: p: WT C g vol | none | -
+verify/extra/issue34_b.pipe                            verify/extra/expected.json (issue #34, bob 0.1.0 under QEMU), bit-exact: p: V F T WT B NM C g vol area | none | -
+verify/extra/issue34_c.pipe                            verify/extra/expected.json (issue #34, bob 0.1.0 under QEMU), bit-exact: p: V F T WT C g vol | none | -
+verify/extra/readme_plate.pipe                         verify/extra/expected.json (issue #34, bob 0.1.0 under QEMU), bit-exact: plate: WT C g | none | -
 examples/alpine_valley.pipe                            none | none | -
 examples/animation.pipe                                none | none | -
 examples/camera_lens.pipe                              none | none | -
@@ -172,5 +183,5 @@ docs/render_compare/equal_time/cup.pipe                none | none | ../../../be
 docs/render_compare/equal_time/interior.pipe           none | none | ../../../bench/photoreal/hdr/san_giuseppe_bridge_2k.hdr
 docs/render_compare/equal_time/still.pipe              none | none | -
 
-138 files: 33 with numeric geometry reference, 112 with any reference, 26 with none
+142 files: 37 with numeric geometry reference, 116 with any reference, 26 with none
 ```

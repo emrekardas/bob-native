@@ -1,0 +1,11 @@
+{
+ "source": "github.com/bndrwe/bob issue #34 (mgurevin, 2026-12-19): dist/bob-linux-x86_64 bob 0.1.0 (f79d531, sha256 0e06463f...) run through qemu-x86_64 user mode on Apple M1 Max. Scripts and numbers copied verbatim from the issue body; fields the issue does not give are left out, not guessed.",
+ "bob_version": "bob 0.1.0",
+ "match": "bit-exact (ints equal, floats equal as IEEE doubles)",
+ "files": {
+  "issue34_a.pipe": {"note": "issue gives no numbers, only 'fine'; checked as a closed unit cube (own expectation)", "parts": {"p": {"watertight": true, "components": 1, "genus": 0, "volume": 1.0}}},
+  "issue34_b.pipe": {"parts": {"p": {"verts": 56, "faces": 30, "tris": 108, "watertight": true, "boundary_edges": 0, "non_manifold_edges": 0, "components": 1, "genus": 0, "volume": 3.167802432157812, "surface_area": 20.43083059697169}}},
+  "issue34_c.pipe": {"note": "issue gives no surface_area, boundary_edges or non_manifold_edges for c", "parts": {"p": {"verts": 136, "faces": 196, "tris": 272, "watertight": true, "components": 1, "genus": 1, "volume": 2.886345150945392}}},
+  "readme_plate.pipe": {"note": "README plate example; issue gives only watertight, components 1, genus 5 (script copied from upstream README)", "parts": {"plate": {"watertight": true, "components": 1, "genus": 5}}}
+ }
+}

@@ -14,6 +14,9 @@ photoreal) and docs/render_compare/, and checks:
     reported as missing references. bench/regress repros are known upstream failures (XFAIL);
   * renders: docs/render_compare/scene.pipe against bob_raw.png (PSNR), and the white furnace
     examples/furnace_test.pipe (flat sRGB 188);
+  * verify/extra/*.pipe: bit-exact against verify/extra/expected.json (x86 values from upstream issue #34);
+  * `nm -u` of the binary imports no libm transcendental (_sin _cos ... _pow, ___powidf2, _exp2 ...);
+    --no-libm-check turns it off, --libm-allow SYM tolerates one symbol;
   * with --ref DIR (made by --capture on a machine that runs the official Linux binary): every
     geometry field (V, F, tris, WT, NM, B, components, g, vol, area, bbox) of every part of every
     file, and PSNR of every smoke render captured with --render-smoke.
@@ -52,6 +55,16 @@ GROUPS = [  # (group, glob relative to upstream root)
     ("render_compare", "docs/render_compare/*.pipe"),
     ("render_compare", "docs/render_compare/equal_time/*.pipe"),
 ]
+EXTRA_DIR = os.path.join(REPO, "verify", "extra")  # our own cases + expected.json (bit-exact references)
+# Transcendentals Bob must not take from the platform libm (Apple libm differs from Rattle's own
+# software routines by an ulp, e.g. cos(2pi/3), and Bob's booleans/weld are sensitive to the last bit).
+# Mach-O names: C symbol f is _f, compiler-rt __powidf2 is ___powidf2.
+LIBM_BANNED = ["_sin", "_cos", "_tan", "_asin", "_acos", "_atan", "_atan2", "_exp", "_log", "_pow", "_powf",
+               "__powidf2", "___powidf2",
+               # beyond the requested list: other libm entry points with the same problem
+               "_exp2", "_log2", "_log10", "_exp10", "_expm1", "_log1p", "_sinh", "_cosh", "_tanh", "_asinh", "_acosh",
+               "_atanh", "_cbrt", "_hypot", "___sincos_stret", "___sincospi_stret", "___exp10",
+               "_sinf", "_cosf", "_tanf", "_expf", "_logf", "_atan2f", "_exp2f", "_asinf", "_acosf", "_atanf"]
 ASSET_RE = re.compile(r'\b(hdri|texture|\w+_tex)\s*=\s*"([^"]+)"')
 GEOM_INT = ("verts", "faces", "tris", "watertight", "boundary_edges", "non_manifold_edges", "components", "genus")
 GEOM_FLT = ("volume", "surface_area")
@@ -270,8 +283,16 @@ def load_captured(ref_dir):
     return d
 
 
+def src_path(up, rel):
+    return os.path.join(REPO, rel) if rel.startswith("verify/") else os.path.join(up, rel)
+
+
 def discover(up, only):
     files = []
+    for p in sorted(glob.glob(os.path.join(EXTRA_DIR, "*.pipe"))):
+        rel = os.path.relpath(p, REPO)
+        if not only or any(fnmatch.fnmatch(rel, o) for o in only):
+            files.append(("extra", rel))
     for group, pat in GROUPS:
         for p in sorted(glob.glob(os.path.join(up, pat))):
             rel = os.path.relpath(p, up)
@@ -483,12 +504,63 @@ def compare_task(got, ref, rtol, atol, ref_version):
     return res
 
 
+def float_hex(x):
+    return float(x).hex() if isinstance(x, (int, float)) else repr(x)
+
+
+def compare_extra(got, rel):
+    """verify/extra/expected.json: bit-exact, no tolerance (ints equal, floats identical doubles)."""
+    exp = json.load(open(os.path.join(EXTRA_DIR, "expected.json")))
+    e = exp["files"].get(os.path.basename(rel))
+    if e is None:
+        return [C("extra expected", "noref", "not in verify/extra/expected.json")]
+    if not got.get("ok"):
+        return [C("extra bit-exact", "fail", f"eval failed: {str(got.get('error'))[:160]}")]
+    res = []
+    for part, want in e["parts"].items():
+        p = got.get("parts", {}).get(part)
+        if p is None:
+            res.append(C(f"extra bit-exact {part}", "fail", "part missing"))
+            continue
+        diffs, worst = [], 0.0
+        for k, v in want.items():
+            a = p.get(k)
+            if isinstance(v, float) or k in GEOM_FLT:
+                if not (isinstance(a, (int, float)) and float(a) == float(v)):
+                    worst = max(worst, reldiff(float(a), float(v)) if isinstance(a, (int, float)) else math.inf)
+                    diffs.append(f"{SHORT.get(k, k)} {a!r} ({float_hex(a)}) vs {v!r} ({float_hex(v)}), rel {worst:.2e}")
+            elif a != v:
+                diffs.append(f"{SHORT.get(k, k)} {a!r} vs {v!r}")
+                worst = math.inf
+        res.append(C(f"extra bit-exact {part}", "fail" if diffs else "pass",
+                     "; ".join(diffs) if diffs else f"{len(want)} fields bit-identical [ref: {exp.get('bob_version')}, issue #34]",
+                     diff=0.0 if not diffs else worst))
+    return res
+
+
+def libm_check(args):
+    if args.no_libm_check:
+        return C("libm leak (nm -u)", "skip", "disabled with --no-libm-check")
+    nm = shutil.which("nm")
+    if not nm:
+        return C("libm leak (nm -u)", "skip", "nm not found on PATH (install Xcode command line tools)")
+    p = subprocess.run([nm, "-u", args.bob], capture_output=True, text=True)
+    if p.returncode != 0:
+        return C("libm leak (nm -u)", "skip", f"nm -u failed: {p.stderr.strip()[:160]}")
+    und = {l.strip().split()[-1] for l in p.stdout.splitlines() if l.strip()}
+    allow = set(args.libm_allow or [])
+    hit = [s for s in LIBM_BANNED if s in und and s not in allow]
+    return C("libm leak (nm -u)", "fail" if hit else "pass",
+             ("undefined libm symbols: " + " ".join(hit)) if hit else f"none of {len(LIBM_BANNED)} libm symbols imported"
+             + (f" (allowed: {' '.join(sorted(allow))})" if allow else ""))
+
+
 def render_checks(R, rel, src, tmp, up, args, captured):
     res = []
     if rel == "docs/render_compare/scene.pipe":
         ref = os.path.join(up, "docs", "render_compare", "bob_raw.png")
         png = os.path.join(tmp, "render.png")
-        r = R.run(["eval", "--json", "--render", png, os.path.join(up, rel)], R.render_timeout)
+        r = R.run(["eval", "--json", "--render", png, src_path(up, rel)], R.render_timeout)
         if r["rc"] != 0 or not os.path.exists(png):
             res.append(C("render vs bob_raw.png", "fail", f"exit {r['rc']}: {r['err'][-160:]}"))
         else:
@@ -499,7 +571,7 @@ def render_checks(R, rel, src, tmp, up, args, captured):
             keep(png, args, rel, "render")
     if rel == "examples/furnace_test.pipe":
         png = os.path.join(tmp, "furnace.png")
-        r = R.run(["eval", "--json", "--render", png, os.path.join(up, rel)], R.render_timeout)
+        r = R.run(["eval", "--json", "--render", png, src_path(up, rel)], R.render_timeout)
         if r["rc"] != 0 or not os.path.exists(png):
             res.append(C("white furnace", "fail", f"exit {r['rc']}: {r['err'][-160:]}"))
         else:
@@ -513,7 +585,7 @@ def render_checks(R, rel, src, tmp, up, args, captured):
     if args.render_smoke:
         png = os.path.join(tmp, "smoke.png")
         r = R.run(["eval", "--json", "--render", png, "--size", args.smoke_size, "--spp", str(args.smoke_spp),
-                   "--frames", "1", os.path.join(up, rel)], R.render_timeout)
+                   "--frames", "1", src_path(up, rel)], R.render_timeout)
         if r["rc"] != 0 or not os.path.exists(png):
             res.append(C("smoke render", "fail" if not missing_assets(up, src, rel) else "skip",
                          f"exit {r['rc']}: {r['err'][-160:]}"))
@@ -592,7 +664,7 @@ def cli_checks(R, args):
 # ------------------------------------------------------------------ one file
 def verify_file(R, args, refs, captured, group, rel):
     up = args.upstream
-    path = os.path.join(up, rel)
+    path = src_path(up, rel)
     src = open(path).read()
     tmp = os.path.join(args.out, "tmp", rel.replace("/", "__"))
     os.makedirs(tmp, exist_ok=True)
@@ -621,6 +693,8 @@ def verify_file(R, args, refs, captured, group, rel):
         if group == "tasks" and hashlib.sha256(src.encode()).hexdigest() != tref.get("pipe_sha256"):
             ck.append(C("blender.json pipe_sha256", "soft", "task script changed since blender.json was written"))
         ck += compare_task(base, tref, args.rtol, args.atol, refs["tasks_bob_version"])
+    if group == "extra" and base is not None:
+        ck += compare_extra(base, rel)
     if captured:
         cref = captured.get("files", {}).get(rel)
         if cref is None:
@@ -670,15 +744,15 @@ def capture(R, args, files):
 
     def one(item):
         group, rel = item
-        src = open(os.path.join(args.upstream, rel)).read()
+        src = open(src_path(args.upstream, rel)).read()
         if check_line(src) == ("error", "inspect"):
             return rel, None
-        d = R.eval_json(os.path.join(args.upstream, rel))
+        d = R.eval_json(src_path(args.upstream, rel))
         e = {"ok": d.get("ok"), "error": d.get("error"), "parts": d.get("parts"), "log": d.get("log")}
         if args.render_smoke and d.get("ok") and check_line(src) is None:
             png = os.path.join(args.capture, "renders", rel.replace("/", "__") + ".png")
             R.run(["eval", "--json", "--render", png, "--size", args.smoke_size, "--spp", str(args.smoke_spp),
-                   "--frames", "1", os.path.join(args.upstream, rel)], R.render_timeout)
+                   "--frames", "1", src_path(args.upstream, rel)], R.render_timeout)
         return rel, e
     with ThreadPoolExecutor(args.jobs) as ex:
         for rel, e in ex.map(one, files):
@@ -694,7 +768,7 @@ def inventory(args, files, refs):
     up = args.upstream
     rows = []
     for group, rel in files:
-        src = open(os.path.join(up, rel)).read()
+        src = open(src_path(up, rel)).read()
         cl = check_line(src)
         assets = [p for _, p in ASSET_RE.findall(src)]
         geo, other = "none", []
@@ -711,6 +785,10 @@ def inventory(args, files, refs):
                 other.append("comment: p has 7 components")
         if group == "regress":
             other.append("known upstream bug (XFAIL)")
+        if group == "extra":
+            e = json.load(open(os.path.join(EXTRA_DIR, "expected.json")))["files"].get(os.path.basename(rel), {})
+            geo = "verify/extra/expected.json (issue #34, bob 0.1.0 under QEMU), bit-exact: " + \
+                  ", ".join(f"{pn}: {' '.join(SHORT.get(k, k) for k in pv)}" for pn, pv in e.get("parts", {}).items())
         if rel == "docs/render_compare/scene.pipe":
             other.append("render: bob_raw.png 640x480 (PSNR)")
         if rel == "examples/furnace_test.pipe":
@@ -756,6 +834,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--strict-regress", action="store_true", help="XPASS in bench/regress fails the run")
     ap.add_argument("--keep-tmp", action="store_true")
+    ap.add_argument("--no-libm-check", action="store_true", help="skip the nm -u check for libm transcendentals")
+    ap.add_argument("--libm-allow", action="append", metavar="SYM", help="Mach-O symbol to tolerate, e.g. _exp2; repeatable")
     args = ap.parse_args()
     args.upstream = os.path.abspath(args.upstream)
     if not os.path.isdir(os.path.join(args.upstream, "bench")):
@@ -796,6 +876,7 @@ def main():
         a, b = got_spec, refs["spec"]
         i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
         top.append(C("bob spec", "fail", f"exit {s['rc']}, {len(a)} vs {len(b)} chars, first difference at {i}: {a[i:i + 40]!r} vs {b[i:i + 40]!r}"))
+    top.append(libm_check(args))
     top += cli_checks(R, args)
     if captured:
         top.append(C("captured ref", "pass" if captured.get("spec_sha256") == hashlib.sha256(s["out"].encode()).hexdigest() else "soft",
@@ -832,7 +913,7 @@ def main():
         if r["status"] == "NOREF":
             noref.append(r["file"])
     tol.sort(reverse=True)
-    lines.append(f"numeric reference comparisons: {len(exact)} exact, {len(tol)} within tolerance"
+    lines.append(f"numeric reference comparisons: {len(exact)} bit-identical, {len(tol)} within tolerance (not bit-identical)"
                  + (f" (largest rel diff {tol[0][0]:.2e}: {tol[0][1]} {tol[0][2]})" if tol else "") + f", {len(bad)} failing check(s)")
     lines += ["  FAIL " + b[:300] for b in bad]
     lines.append(f"files with no reference ({len(noref)}): " + ", ".join(noref))

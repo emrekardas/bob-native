@@ -1,0 +1,1 @@
+p = box(4,2,0.4) | bevel(vertical, 0.3, segs=6)

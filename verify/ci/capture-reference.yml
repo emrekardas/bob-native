@@ -1,0 +1,46 @@
+# DRAFT, inert here. To use it, move it to .github/workflows/ (a human decision, see README.md).
+#
+# Captures a reference from Bob's official Linux binary (upstream dist/bob-linux-x86_64 at
+# UPSTREAM_REF) on a GitHub-hosted x86-64 runner, for scripts/verify.py --ref and
+# verify/ci/math_probe.py check on the Mac. All the work is in verify/ci/capture.sh, the same
+# script a person runs on their own Linux machine.
+#
+# Started by hand only. Reads the repository, writes nothing back: no secrets, no write token,
+# no third-party actions; the result is a workflow artifact.
+name: capture-reference
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    # x86-64 Linux; capture.sh checks the CPU for x86-64-v3 (AVX2, FMA, BMI, LZCNT) and stops if
+    # it is missing, since Rattle compiles for it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Machine
+        run: |
+          uname -a
+          lscpu | sed -n '1,25p'
+
+      - name: Capture (verify/ci/capture.sh)
+        run: |
+          sh verify/ci/capture.sh
+          out=$(ls -d verify/refs/linux-* | grep -v '\.tar\.gz$' | head -n1)
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          echo "NAME=$(basename "$out")" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bob-reference-${{ env.NAME }}
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+          retention-days: 30

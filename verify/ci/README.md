@@ -1,0 +1,42 @@
+# Capturing an x86 reference
+
+The native build is checked against what Bob's official binary (`dist/bob-linux-x86_64`, built by
+Rattle for x86-64 Linux) prints for the same scenes. That binary needs a real x86-64 Linux CPU with
+x86-64-v3 (AVX2, FMA, BMI, LZCNT); emulation is not good enough (upstream issue #34: Rosetta computes
+other bits).
+
+Files here:
+
+- `capture.sh`: the whole capture, one command. Checks the CPU, fetches Bob at `UPSTREAM_REF`,
+  checks the binary against `SHA256SUMS`, runs `scripts/verify.py --capture --render-smoke` and
+  `math_probe.py run`, and writes `verify/refs/linux-<version>/` and a `.tar.gz` of it.
+- `math_probe.py`: sin, cos, tan, asin, acos, atan, atan2, exp, log and pow on about 18,000
+  inputs, through Bob's `print()`, which writes each f64 exactly.
+- `capture-reference.yml`: a GitHub Actions draft that runs `capture.sh` (see below).
+
+## On your own x86-64 Linux machine
+
+Copy the repository there without the build output, for example
+`rsync -a --exclude crate/target --exclude crate/mathcheck/target --exclude .upstream bob-native/ host:bob-native/`.
+It needs git, python3, sha256sum and access to github.com. Then:
+
+    cd bob-native && sh verify/ci/capture.sh
+
+Bring back `verify/refs/linux-<version>.tar.gz`.
+
+## With GitHub Actions
+
+Move `capture-reference.yml` to `.github/workflows/`, push it, and start it from the Actions tab
+(it only runs by hand). Then download the artifact `bob-reference-linux-<version>`. It needs no
+secrets and gets a read-only token.
+
+## Comparing on the Mac
+
+    tar -xzf linux-0.1.3.tar.gz -C verify/refs/
+    python3 scripts/verify.py --bob crate/target/release/bob --ref verify/refs/linux-0.1.3 --render-smoke
+    python3 verify/ci/math_probe.py check --bob crate/target/release/bob --ref verify/refs/linux-0.1.3/math_probe.json
+
+The first compares every geometry field of every part (V, F, tris, WT, NM, B, components, g, vol,
+area, bbox) and the smoke renders' PSNR. The second prints, per function, how many of the probe's
+results differ from the official binary's: 0 means the ported math matches to the bit.
+`math_probe.py` can't see the sign of a zero result, NaN bits or `powi`.

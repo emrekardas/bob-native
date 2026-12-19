@@ -56,6 +56,11 @@ MODULES = {
     "trig": "trig.rt",
     "arc": "arc.rt",
 }
+# The module lists this script reads, to check that Rattle still declares the modules above. Their
+# code isn't ported (mod.rs and tables/mod.rs are written here), but they are listed as sources.
+ELEMENTARY_RT = os.path.join("rattle", "library", "core", "src", "num", "elementary.rt")
+TABLES_RT = os.path.join(ELEMENTARY, "tables.rt")
+
 TABLES = {
     "arc": "tables/arc.rt",
     "exp": "tables/exp.rt",
@@ -269,7 +274,7 @@ def port_file(text, name, ref, src_rel, methods):
 MOD_RS = """\
 {header}
 // Rattle's f64 elementary functions, ported from rattle/library/core/src/num/elementary
-// (see that folder's elementary.rt). Each file keeps its upstream copyright and license header.
+// (see rattle/library/core/src/num/elementary.rt). Each file keeps its upstream copyright and license header.
 //
 // The modules are ported whole, so they hold functions Bob doesn't call (exp2, sinh, log10, ..)
 // and the contracts' helpers; rustc's unused lints are off for that reason alone.
@@ -333,8 +338,9 @@ def main():
     if args.list_sources:
         root = os.path.realpath(args.rattle)
         elem = os.path.join(args.rattle, ELEMENTARY)
-        for rel in list(MODULES.values()) + list(TABLES.values()):
-            path = os.path.join(elem, rel)
+        paths = [os.path.join(elem, rel) for rel in list(MODULES.values()) + list(TABLES.values())]
+        paths += [os.path.join(args.rattle, ELEMENTARY_RT), os.path.join(args.rattle, TABLES_RT)]
+        for path in paths:
             if not os.path.exists(path):
                 print(f"port_rattle_math.py: error: no {path}", file=sys.stderr)
                 return 2
@@ -347,8 +353,8 @@ def main():
     try:
         ref = rattle_ref(args.rattle)
         elem = os.path.join(args.rattle, ELEMENTARY)
-        check_declared(os.path.join(elem, "..", "elementary.rt"), MODULES, "elementary.rt")
-        check_declared(os.path.join(elem, "tables.rt"), TABLES, "tables.rt")
+        check_declared(os.path.join(args.rattle, ELEMENTARY_RT), MODULES, "elementary.rt")
+        check_declared(os.path.join(args.rattle, TABLES_RT), TABLES, "tables.rt")
         sources = {}
         for mod, rel in MODULES.items():
             sources[os.path.join(out_dir, mod + ".rs")] = os.path.join(elem, rel)
@@ -379,11 +385,11 @@ def main():
             here = [n for n in BOB_USES if re.search(rf"\bpub fn f64_{n}\(", results[os.path.join(out_dir, mod + '.rs')])]
             if here:
                 uses.append(f"pub use {mod}::{{{', '.join('f64_' + n for n in here)}}};")
-        header = HEADER.format(ref=ref, src=ELEMENTARY.replace(os.sep, "/") + "/elementary.rt (module list)")
+        header = HEADER.format(ref=ref, src=ELEMENTARY_RT.replace(os.sep, "/") + " (module list)")
         results[os.path.join(out_dir, "mod.rs")] = MOD_RS.format(
             header=header, mods="\n".join(f"mod {m};" for m in MODULES) + "\nmod tables;",
             uses="\n".join(uses))
-        theader = HEADER.format(ref=ref, src=ELEMENTARY.replace(os.sep, "/") + "/tables.rt (module list)")
+        theader = HEADER.format(ref=ref, src=TABLES_RT.replace(os.sep, "/") + " (module list)")
         results[os.path.join(out_dir, "tables", "mod.rs")] = TABLES_RS.format(
             header=theader, mods="\n".join(f"pub(super) mod {m};" for m in TABLES))
         exported = {n for n in BOB_USES if re.search(rf"\bf64_{n}\b", "\n".join(uses))}

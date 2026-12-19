@@ -53,6 +53,8 @@ licenses apply to them as well as Apache-2.0. The other files are Anthropic's ow
 | `tables/exp.rt` | Apache-2.0 | Anthropic PBC |
 | `tables/log.rt` | Apache-2.0 | Anthropic PBC |
 | `tables/sine.rt` | Apache-2.0 | Anthropic PBC |
+| `rattle/library/core/src/num/elementary.rt` | Apache-2.0 | Anthropic PBC |
+| `tables.rt` | Apache-2.0 | Anthropic PBC |
 
 ### Headers of the ported files, verbatim
 

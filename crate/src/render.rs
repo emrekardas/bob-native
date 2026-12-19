@@ -2227,7 +2227,7 @@ pub fn render<C: Fn() -> Real>(sc: &Scene, parts: &Vec<&Mesh>, clock: C) -> Imag
         color = denoise(&color, &alb, &nrm, &var, w, h, threads);
     }
     let t_dn = clock() - t_start;
-    let exp = (2.0f64).powf(rs.exposure.get());
+    let exp = crate::rattle_math::f64_powf(2.0f64, rs.exposure.get());
     // Bloom: auto turns on at night (a dark world with no sun).
     let bl = if rs.bloom >= rl(0.0) { rs.bloom } else if sc.world.sun_strength <= rl(0.0) && sc.world.horizon.max_comp() * sc.world.strength < rl(0.2) { rl(0.15) } else { rl(0.0) };
     if bl > rl(0.0) {

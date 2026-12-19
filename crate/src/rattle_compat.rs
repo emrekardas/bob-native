@@ -158,3 +158,157 @@ pub mod thread {
         std::thread::scope(|s| work(&Scope(s)))
     }
 }
+
+pub mod math {
+    //! What the generated `crate::rattle_math` (scripts/port_rattle_math.py, from Rattle's
+    //! library/core/src/num/elementary) needs of Rattle's core. Rattle's `crate::num::MaybeNan`
+    //! and `crate::intrinsics::*` paths there are rewritten to this module.
+    //!
+    //! The signatures follow rattle/library/core/src/intrinsics.rt: `fn abs<T>(T) -> T`,
+    //! `fn rounding_cast<From, To>(From) -> To` and so on, so turbofish calls such as
+    //! `rounding_cast::<u32, Real>(n)` port unchanged.
+
+    /// Inside the math library a `MaybeNan<f64>` is a plain `f64`. Rattle's MaybeNan only lifts
+    /// the "not a NaN" proof goal from the operators; at run time both are IEEE 754 doubles, and
+    /// Rust's `f64` operators have no such goal. A float literal then needs no conversion, which
+    /// Rattle gives `MaybeNan` by a special rule (rattle REFERENCE.md: "A float literal with no
+    /// suffix is a `MaybeNan` where one is expected").
+    pub type MaybeNan<T> = T;
+
+    /// `MaybeNan::new`: a float as a MaybeNan, which is the same value. Rattle's `new` without a
+    /// type is the f64 one (rattle REFERENCE.md: "`MaybeNan::new` takes an `f64`"), so this takes
+    /// an f64 too, which also fixes the type of a literal argument such as `MaybeNan::new(-1.0)`.
+    #[inline(always)]
+    pub const fn maybe_nan(value: f64) -> f64 {
+        value
+    }
+
+    // ---- Casts. `From` and `To` as in Rattle, so that a call infers `To` from where it goes.
+
+    /// A float from a float, the same value. (Rattle: a MaybeNan's NaN gets some NaN's bits.)
+    pub trait ChooseBits<To> {
+        fn choose(self) -> To;
+    }
+    impl ChooseBits<f64> for f64 {
+        #[inline(always)]
+        fn choose(self) -> f64 {
+            self
+        }
+    }
+    #[inline(always)]
+    pub fn choose_bits<From: ChooseBits<To>, To>(value: From) -> To {
+        value.choose()
+    }
+
+    /// To the nearest value of the target, ties to even: Rust's `as` from an integer to a float,
+    /// or from one float format to another.
+    pub trait RoundingCast<To> {
+        fn round_to(self) -> To;
+    }
+    macro_rules! rounding {
+        ($($From:ty),* => $To:ty) => {$(
+            impl RoundingCast<$To> for $From {
+                #[inline(always)]
+                fn round_to(self) -> $To {
+                    self as $To
+                }
+            }
+        )*};
+    }
+    rounding!(u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128, f32, f64 => f64);
+    #[inline(always)]
+    pub fn rounding_cast<From: RoundingCast<To>, To>(value: From) -> To {
+        value.round_to()
+    }
+
+    /// The low bits of an integer, as another integer type: Rust's `as` between integers.
+    pub trait TruncatingCast<To> {
+        fn truncate_to(self) -> To;
+    }
+    macro_rules! truncating {
+        ($($From:ty),*) => {$(
+            truncating!(@to $From => u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128);
+        )*};
+        (@to $From:ty => $($To:ty),*) => {$(
+            impl TruncatingCast<$To> for $From {
+                #[inline(always)]
+                fn truncate_to(self) -> $To {
+                    self as $To
+                }
+            }
+        )*};
+    }
+    truncating!(u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128);
+    #[inline(always)]
+    pub fn truncating_cast<From: TruncatingCast<To>, To>(value: From) -> To {
+        value.truncate_to()
+    }
+
+    // ---- Integer arithmetic that wraps.
+
+    pub trait Wrapping: Copy {
+        fn add_wrapping(self, other: Self) -> Self;
+        fn sub_wrapping(self, other: Self) -> Self;
+        fn mul_wrapping(self, other: Self) -> Self;
+    }
+    macro_rules! wrapping {
+        ($($T:ty),*) => {$(
+            impl Wrapping for $T {
+                #[inline(always)]
+                fn add_wrapping(self, other: Self) -> Self { self.wrapping_add(other) }
+                #[inline(always)]
+                fn sub_wrapping(self, other: Self) -> Self { self.wrapping_sub(other) }
+                #[inline(always)]
+                fn mul_wrapping(self, other: Self) -> Self { self.wrapping_mul(other) }
+            }
+        )*};
+    }
+    wrapping!(u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128);
+    #[inline(always)]
+    pub fn wrapping_add<T: Wrapping>(left: T, right: T) -> T {
+        left.add_wrapping(right)
+    }
+    #[inline(always)]
+    pub fn wrapping_sub<T: Wrapping>(left: T, right: T) -> T {
+        left.sub_wrapping(right)
+    }
+    #[inline(always)]
+    pub fn wrapping_mul<T: Wrapping>(left: T, right: T) -> T {
+        left.mul_wrapping(right)
+    }
+
+    // ---- Exact float operations (IEEE 754, the same on every machine).
+
+    pub trait Exact: Copy {
+        fn abs_exact(self) -> Self;
+        fn floor_exact(self) -> Self;
+        fn trunc_exact(self) -> Self;
+        fn round_ties_even_exact(self) -> Self;
+    }
+    impl Exact for f64 {
+        #[inline(always)]
+        fn abs_exact(self) -> f64 { self.abs() }
+        #[inline(always)]
+        fn floor_exact(self) -> f64 { self.floor() }
+        #[inline(always)]
+        fn trunc_exact(self) -> f64 { self.trunc() }
+        #[inline(always)]
+        fn round_ties_even_exact(self) -> f64 { self.round_ties_even() }
+    }
+    #[inline(always)]
+    pub fn abs<T: Exact>(value: T) -> T {
+        value.abs_exact()
+    }
+    #[inline(always)]
+    pub fn floor<T: Exact>(value: T) -> T {
+        value.floor_exact()
+    }
+    #[inline(always)]
+    pub fn trunc<T: Exact>(value: T) -> T {
+        value.trunc_exact()
+    }
+    #[inline(always)]
+    pub fn round_ties_even<T: Exact>(value: T) -> T {
+        value.round_ties_even_exact()
+    }
+}

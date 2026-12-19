@@ -36,6 +36,7 @@ macro_rules! put {
 }
 
 mod rattle_compat;
+mod rattle_math;
 mod at;
 mod conv;
 mod cli;

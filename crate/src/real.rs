@@ -170,47 +170,47 @@ impl Real {
     }
     #[inline(never)]
     pub fn sin(self) -> Real {
-        Real(self.0.sin())
+        Real(crate::rattle_math::f64_sin(self.0))
     }
     #[inline(never)]
     pub fn cos(self) -> Real {
-        Real(self.0.cos())
+        Real(crate::rattle_math::f64_cos(self.0))
     }
     #[inline(never)]
     pub fn tan(self) -> Real {
-        Real(self.0.tan())
+        Real(crate::rattle_math::f64_tan(self.0))
     }
     #[inline(never)]
     pub fn asin(self) -> Real {
-        Real(self.0.asin())
+        Real(crate::rattle_math::f64_asin(self.0))
     }
     #[inline(never)]
     pub fn acos(self) -> Real {
-        Real(self.0.acos())
+        Real(crate::rattle_math::f64_acos(self.0))
     }
     #[inline(never)]
     pub fn atan(self) -> Real {
-        Real(self.0.atan())
+        Real(crate::rattle_math::f64_atan(self.0))
     }
     #[inline(never)]
     pub fn atan2(self, x: Real) -> Real {
-        Real(self.0.atan2(x.0))
+        Real(crate::rattle_math::f64_atan2(self.0, x.0))
     }
     #[inline(never)]
     pub fn exp(self) -> Real {
-        Real(self.0.exp())
+        Real(crate::rattle_math::f64_exp(self.0))
     }
     #[inline(never)]
     pub fn ln(self) -> Real {
-        Real(self.0.ln())
+        Real(crate::rattle_math::f64_ln(self.0))
     }
     #[inline(never)]
     pub fn powf(self, e: Real) -> Real {
-        Real(self.0.powf(e.0))
+        Real(crate::rattle_math::f64_powf(self.0, e.0))
     }
     #[inline(never)]
     pub fn powi(self, e: i32) -> Real {
-        Real(self.0.powi(e))
+        Real(crate::rattle_math::f64_powi(self.0, e))
     }
     #[inline(always)]
     pub fn min(self, o: Real) -> Real {

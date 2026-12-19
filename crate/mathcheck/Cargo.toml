@@ -1,0 +1,19 @@
+# Hand-written. A test harness for the generated crate/src/rattle_math (scripts/test_rattle_math.py
+# drives it): reads `NAME HEX [HEX|INT]` lines on stdin and writes each result's bits. It builds the
+# same source files as Bob, so it checks exactly the code in the binary.
+[package]
+name = "mathcheck"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "mathcheck"
+path = "src/main.rs"
+
+[profile.release]
+# As Bob's release build, so the same code is measured.
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

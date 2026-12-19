@@ -12,24 +12,25 @@ endorsed by Bob's author. For Bob itself (the language, examples, issues), go up
 
 ## Status
 
-Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
+Measured on 2026-12-19 with Bob `607eab3` (`bob 0.1.5`) and Rattle `3237c14`, by
 `scripts/update.sh --no-install`:
 
 - **Same output as the official binary.** The `capture-reference` workflow ran upstream's
-  `dist/bob-linux-x86_64` (`bob 0.1.3`, sha256 `d3d0ffe9c5f9…`) on a GitHub-hosted AMD EPYC 7763
+  `dist/bob-linux-x86_64` (`bob 0.1.5`, sha256 `4e4ab0d389d9…`) on a GitHub-hosted AMD EPYC 9V45
   and captured its results. Against that capture (`scripts/verify.py --ref <capture> --render-smoke`):
-  PASS 135, XPASS 7, no failures, and every file has a reference.
-  - All 818 numeric values compared are bit-identical. The 4 within tolerance are against
+  PASS 169, XPASS 7, no failures, and every file has a reference.
+  - All 1,008 numeric values compared are bit-identical. The 4 within tolerance are against
     upstream's older `bob 0.1.0` figures (largest relative difference 5.7e-16), not the capture.
-  - All 67 small renders are pixel-identical. 7 more scenes need HDR pictures that upstream
+  - All 75 small renders are pixel-identical. 7 more scenes need HDR pictures that upstream
     downloads separately, so neither binary rendered them.
   - `verify/ci/math_probe.py check`: all 18,538 elementary-function results are bit-identical.
+  - The same check passed for `bob 0.1.3` (818 values, 67 renders) before this update.
 - `bob version` and `bob spec` work; `spec` is identical to the text in upstream's `src/lang.rt`.
-- `scripts/verify.py`: PASS 100, XPASS 7, NOREF 35, no failures.
+- `scripts/verify.py` without a capture: PASS 126, XPASS 7, NOREF 43, no failures.
   - XPASS: the known-bug reproductions in upstream's `bench/regress/` now pass.
-  - NOREF: 35 files have no reference to compare with (18 examples, 9 `bench/steps`, 5
-    `bench/photoreal`, 3 `docs/render_compare/equal_time`). They are only checked to run without
-    errors.
+  - NOREF: 43 files have no reference of upstream's own to compare with (26 examples, 9
+    `bench/steps`, 5 `bench/photoreal`, 3 `docs/render_compare/equal_time`). The capture above
+    covers them.
   - Numeric references: 33 bit-identical, 4 within tolerance (largest relative difference
     5.7e-16), 0 failing. The references were made with `bob 0.1.0`. The cause of the 4
     differences has not been isolated. A candidate is the later upstream change e473757
@@ -39,20 +40,23 @@ Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
 - `scripts/test_rattle_math.py`: the ported math gives the correctly rounded result, or one within
   Rattle's documented bound, for every input tested; `powi` matches Rattle's algorithm bit for bit.
 - Upstream's MCP server test (`tools/mcp/test_mcp.py`): 44 of 44 checks pass.
-- Renders are deterministic: two runs, and runs with 1, 3 and 7 threads, give byte-identical PNGs
-  (27 scenes at 160x120 and 6 at full size; `scripts/verify.py --determinism`).
+- Renders are deterministic: 27 scenes rendered twice at 160x120 give byte-identical PNGs
+  (`scripts/verify.py --determinism`), and 6 scenes at 320x240 give byte-identical PNGs with 1, 3
+  and 7 threads.
 - The capture is not committed (12 MB). [`verify/ci/`](verify/ci/README.md) holds the kit to
   make it again: `capture.sh` and `math_probe.py` on any x86-64 Linux machine, or the
   `capture-reference` GitHub Actions workflow, which takes about half a minute.
 
 ## Speed
 
+The speed figures were measured with `bob 0.1.3` and have not been measured again for 0.1.5.
+
 ### Against the official binary, on the same machine
 
 The `bench-x86` workflow ([`verify/ci/bench.sh`](verify/ci/bench.sh)) builds this port for x86-64
 Linux and times it against upstream's official binary on one GitHub-hosted machine (AMD EPYC 9V45,
-4 vCPUs, 2026-12-19). It first checks that both port builds give the official binary's results
-(818 values bit-identical, every small render pixel-identical). Full tables are in
+4 vCPUs, 2026-12-19, `bob 0.1.3`). It first checks that both port builds give the official
+binary's results (818 values bit-identical, every small render pixel-identical). Full tables are in
 [`verify/BENCH-x86.md`](verify/BENCH-x86.md). Each ratio is the official binary's time over the
 port's, so above 1 means the port is faster.
 
@@ -182,7 +186,7 @@ Moving it is a separate, deliberate step: `scripts/update.sh --latest-rattle`.
 | `scripts/port_rattle_math.py` | Translates Rattle's f64 elementary functions into `crate/src/rattle_math/`. |
 | `scripts/test_rattle_math.py` | Checks the ported math against correctly rounded references, using `crate/mathcheck/`. |
 | `scripts/gen_notices.py` | Writes `THIRD_PARTY_NOTICES.md` from the Rattle checkout. |
-| `crate/` | The Rust crate. `src/rattle_compat.rs` is written by hand; the other sources are generated. |
+| `crate/` | The Rust crate. `src/rattle_compat.rs` (Rattle library parts Rust lacks) and `src/bob_compat.rs` (impls Rust's method lookup needs for Bob's code) are written by hand; the other sources are generated. |
 | `crate/src/rattle_math/` | Rattle's elementary math in Rust. Generated. |
 | `crate/mathcheck/` | A small test harness built from the same `rattle_math` sources as Bob. |
 | `scripts/verify.py`, `verify/` | Checks the native build against upstream Bob. |
@@ -203,7 +207,8 @@ Moving it is a separate, deliberate step: `scripts/update.sh --latest-rattle`.
 Generated Rust in `crate/src/` (including `rattle_math/`), everything in `vendor/bob/` and
 `THIRD_PARTY_NOTICES.md` are rewritten on every update. Changes made there by hand are lost on the
 next run. To change the output, fix `scripts/port.py`, `scripts/port_rattle_math.py`,
-`scripts/gen_notices.py` or `crate/src/rattle_compat.rs` and run `scripts/update.sh` again.
+`scripts/gen_notices.py`, `crate/src/rattle_compat.rs` or `crate/src/bob_compat.rs` and run
+`scripts/update.sh` again.
 
 ## Agent skill and MCP server
 

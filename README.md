@@ -47,6 +47,32 @@ Measured on 2026-12-19 with Bob `0106c9e` (`bob 0.1.3`) and Rattle `3237c14`, by
 
 ## Speed
 
+### Against the official binary, on the same machine
+
+The `bench-x86` workflow ([`verify/ci/bench.sh`](verify/ci/bench.sh)) builds this port for x86-64
+Linux and times it against upstream's official binary on one GitHub-hosted machine (AMD EPYC 9V45,
+4 vCPUs, 2026-12-19). It first checks that both port builds give the official binary's results
+(818 values bit-identical, every small render pixel-identical). Full tables are in
+[`verify/BENCH-x86.md`](verify/BENCH-x86.md). Each ratio is the official binary's time over the
+port's, so above 1 means the port is faster.
+
+| | port, `target-cpu=x86-64-v3` | port, default x86-64 |
+|---|---|---|
+| Renders (20 scenes) | **1.22x** (every scene between 1.14x and 1.29x) | 0.87x |
+| Modelling (`eval_ms`, 32 tasks) | 1.02x | 0.88x |
+| Whole process (`eval --out x.glb`, 32 tasks) | 0.82x | 0.73x |
+| Process start (`bob version`) | 0.37x (0.57 ms against 0.21 ms) | 0.34x |
+
+- x86-64-v3 (AVX2, FMA, BMI) is the level Rattle compiles for. Rust's default x86-64 target is the
+  baseline without them, and is slower. The Mac build is built for the M1 family's full
+  instruction set (see below), the same way the x86-64-v3 build is.
+- The official binary is a static executable. This one loads the system's C library at start, which
+  costs about 0.35 ms, so every whole-process run is slower by 0.15 to 0.56 ms.
+- The official binary was timed again at the end of the job. Its ratio to its own first run, 0.94x
+  for process start and 0.99x to 1.00x elsewhere, is the noise of this measurement.
+
+### On a Mac, against upstream's published figures
+
 Measured on an Apple M5 Pro (18 cores) on 2026-12-19; details in
 [`verify/BENCH.md`](verify/BENCH.md). The upstream figures come from upstream's `bench/results`,
 taken on a 4-core Xeon at 2.1 GHz under Linux with `bob 0.1.0`. That is different hardware, OS
@@ -161,9 +187,11 @@ Moving it is a separate, deliberate step: `scripts/update.sh --latest-rattle`.
 | `crate/mathcheck/` | A small test harness built from the same `rattle_math` sources as Bob. |
 | `scripts/verify.py`, `verify/` | Checks the native build against upstream Bob. |
 | `verify/BENCH.md` | The latest speed measurements, against upstream's published figures. |
-| `verify/ci/` | A kit to capture reference output from the official binary on x86-64 Linux. |
+| `verify/BENCH-x86.md` | The same-machine comparison with the official binary on x86-64 Linux. |
+| `verify/ci/` | A kit to capture reference output from the official binary on x86-64 Linux, and the same-machine benchmark (`bench.sh`). |
 | `verify/extra/` | Extra test scripts and their expected results, such as the cases from upstream issue #34. |
 | `scripts/bench.py` | Speed comparisons. |
+| `scripts/bench_compare.py` | Compares `bench.py` runs made on one machine. |
 | `scripts/update.sh` | The one-command update pipeline. |
 | `scripts/install.sh` | Installs the built binary as `~/.local/bin/bob`. |
 | `vendor/bob/` | Bob's agent skill (`skills/`) and MCP server (`tools/mcp/`), copied verbatim from upstream with its `LICENSE`. |

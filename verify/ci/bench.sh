@@ -2,7 +2,7 @@
 # Same-machine speed comparison on x86-64 Linux: Bob's official binary (compiled by Rattle) against
 # this port built for x86-64 Linux, on the same scenes, one process at a time.
 #
-#   sh verify/ci/bench.sh [OUT_DIR] [REPS]
+#   sh verify/ci/bench.sh [OUT_DIR] [REPS] [RENDER_REPS]
 #
 # It
 #   1. runs verify/ci/capture.sh OUT_DIR/reference: checks the machine (x86-64-v3), fetches upstream
@@ -11,8 +11,9 @@
 #      level Rattle compiles for;
 #   3. checks both builds give the official binary's results (scripts/verify.py --ref), so the timings
 #      compare the same work; stops if either differs;
-#   4. times the three binaries with scripts/bench.py --render (REPS runs each, median), then the
-#      official one again as a drift check, and writes OUT_DIR/compare.md with scripts/bench_compare.py.
+#   4. times the three binaries with scripts/bench.py --render (median of REPS runs, RENDER_REPS for
+#      renders, each after one warm-up), then the official one again as a drift check, and writes
+#      OUT_DIR/compare.md with scripts/bench_compare.py.
 # Writes .upstream/bob, crate/target/linux-*, OUT_DIR (default verify/out/bench-x86). Sends nothing.
 # Needs: sh, git, python3 (3.8+), sha256sum, cargo, network access to github.com.
 set -eu
@@ -24,7 +25,10 @@ fail() { echo "bench: $*" >&2; exit 1; }
 
 OUT=${1:-verify/out/bench-x86}
 REPS=${2:-11}
-case "$REPS" in '' | *[!0-9]*) fail "REPS must be a whole number, got '$REPS'" ;; esac
+RENDER_REPS=${3:-1}
+for n in "$REPS" "$RENDER_REPS"; do
+    case "$n" in '' | *[!0-9]*) fail "REPS and RENDER_REPS must be whole numbers, got '$n'" ;; esac
+done
 [ ! -e "$OUT" ] || fail "$OUT exists; move it away or pass another OUT_DIR"
 command -v cargo >/dev/null || fail "cargo not found"
 mkdir -p "$OUT"
@@ -50,11 +54,11 @@ python3 scripts/verify.py --bob "$PORT" --upstream .upstream/bob --ref "$OUT/ref
 python3 scripts/verify.py --bob "$PORT_V3" --upstream .upstream/bob --ref "$OUT/reference" --render-smoke --out "$OUT/verify-x86-64-v3"
 
 # ---- 4. Timings.
-python3 scripts/bench.py --bob "$OFFICIAL" --reps "$REPS" --render --label "official (Rattle)" --out "$OUT/bench-official"
-python3 scripts/bench.py --bob "$PORT_V3" --reps "$REPS" --render --label "port, x86-64-v3" --out "$OUT/bench-port-v3"
-python3 scripts/bench.py --bob "$PORT" --reps "$REPS" --render --label "port, x86-64" --out "$OUT/bench-port-x86-64"
+python3 scripts/bench.py --bob "$OFFICIAL" --reps "$REPS" --render-reps "$RENDER_REPS" --render --label "official (Rattle)" --out "$OUT/bench-official"
+python3 scripts/bench.py --bob "$PORT_V3" --reps "$REPS" --render-reps "$RENDER_REPS" --render --label "port, x86-64-v3" --out "$OUT/bench-port-v3"
+python3 scripts/bench.py --bob "$PORT" --reps "$REPS" --render-reps "$RENDER_REPS" --render --label "port, x86-64" --out "$OUT/bench-port-x86-64"
 # The official binary once more, last: its ratio to its own first run is the drift over the job.
-python3 scripts/bench.py --bob "$OFFICIAL" --reps "$REPS" --render --label "official, again" --out "$OUT/bench-official-again"
+python3 scripts/bench.py --bob "$OFFICIAL" --reps "$REPS" --render-reps "$RENDER_REPS" --render --label "official, again" --out "$OUT/bench-official-again"
 python3 scripts/bench_compare.py "$OUT/bench-official/bench.json" "$OUT/bench-port-v3/bench.json" "$OUT/bench-port-x86-64/bench.json" "$OUT/bench-official-again/bench.json" > "$OUT/compare.md"
 cat "$OUT/compare.md"
 echo "bench: wrote $OUT"

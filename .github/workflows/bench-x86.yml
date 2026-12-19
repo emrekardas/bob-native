@@ -12,6 +12,9 @@ on:
       reps:
         description: Runs per timing (the median is used)
         default: "11"
+      render_reps:
+        description: Runs per render, after one warm-up
+        default: "1"
 
 permissions:
   contents: read
@@ -19,7 +22,7 @@ permissions:
 jobs:
   bench:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       # The toolchain the Mac build was verified with.
       RUST_TOOLCHAIN: "1.100.1"
@@ -39,7 +42,8 @@ jobs:
       - name: Bench (verify/ci/bench.sh)
         env:
           REPS: ${{ inputs.reps }}
-        run: sh verify/ci/bench.sh verify/out/bench-x86 "$REPS"
+          RENDER_REPS: ${{ inputs.render_reps }}
+        run: sh verify/ci/bench.sh verify/out/bench-x86 "$REPS" "$RENDER_REPS"
 
       - name: Summary
         if: always()

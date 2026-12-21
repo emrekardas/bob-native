@@ -96,6 +96,12 @@ def _limit(mem_mb):
     return f
 
 
+def spec_all(R):
+    """The whole language spec: from Bob 0.1.10 `bob spec` prints the overview and `bob spec all` all of it."""
+    s = R.run(["spec", "all"])
+    return s if s["rc"] == 0 else R.run(["spec"])
+
+
 class Runner:
     def __init__(self, args):
         self.bob = args.bob
@@ -437,7 +443,9 @@ def run_check_line(R, kind, part, src, tmp, base):
         w = glb_normals_worst(path + ".glb")
         return [C(label, "pass" if w < 3e-3 else "fail", f"worst normal error {w:.2e} (limit 3e-3)")]
     if kind == "warns":
-        n = [l for l in base.get("_stderr", "").splitlines() if "almost touch" in l]
+        # Bob 1.0 puts warnings in the JSON's "warnings" list instead of on stderr.
+        n = [l for l in base.get("_stderr", "").splitlines() if "almost touch" in l] \
+            or [w for w in base.get("warnings") or [] if "almost touch" in w]
         ok = base.get("_rc") == 0 and len(n) == int(part)
         return [C(label, "pass" if ok else "fail", f"exit {base.get('_rc')}, {len(n)} near-miss warning(s), want {part}")]
     # geometry kinds: all / crash / wt / sculta / iu / id / inv_t / inv_r
@@ -880,7 +888,7 @@ def capture(R, args, files):
             "platform": f"{os.uname().sysname} {os.uname().machine}", "date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "upstream_ref": open(os.path.join(REPO, "UPSTREAM_REF")).read().strip() if os.path.exists(os.path.join(REPO, "UPSTREAM_REF")) else None,
             "smoke": {"size": args.smoke_size, "spp": args.smoke_spp} if args.render_smoke else None,
-            "spec_sha256": hashlib.sha256(R.run(["spec"])["out"].encode()).hexdigest(), "files": {}}
+            "spec_sha256": hashlib.sha256(spec_all(R)["out"].encode()).hexdigest(), "files": {}}
 
     def one(item):
         group, rel = item
@@ -1023,7 +1031,7 @@ def main():
     want_v = f"bob {refs['version']}"
     top.append(C("bob version", "pass" if v["rc"] == 0 and v["out"].strip() == want_v else "fail",
                  f"{v['out'].strip()!r} (want {want_v!r}, exit {v['rc']})"))
-    s = R.run(["spec"])
+    s = spec_all(R)
     got_spec = s["out"][:-1] if s["out"].endswith("\n") else s["out"]
     if refs["spec"] is None:
         top.append(C("bob spec", "noref", "SPEC not found in src/lang.rt"))

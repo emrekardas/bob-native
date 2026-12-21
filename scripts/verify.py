@@ -619,7 +619,9 @@ def render_checks(R, rel, src, tmp, up, args, captured):
         r = R.run(["eval", "--json", "--render", png, "--size", args.smoke_size, "--spp", str(args.smoke_spp),
                    "--frames", "1", src_path(up, rel)], R.render_timeout)
         if r["rc"] != 0 or not os.path.exists(png):
-            res.append(C("smoke render", "fail" if not missing_assets(up, src, rel) else "skip",
+            # A picture named through a variable (`_T + "x.hdr"`) escapes ASSET_RE; Bob names it when it fails.
+            unread = [p for p in re.findall(r"can't read the picture (\S+)", r["err"]) if not os.path.exists(os.path.join(up, p))]
+            res.append(C("smoke render", "fail" if not (missing_assets(up, src, rel) or unread) else "skip",
                          f"exit {r['rc']}: {r['err'][-160:]}"))
         else:
             img = png_decode(png)

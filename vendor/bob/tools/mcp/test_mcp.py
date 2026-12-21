@@ -9,8 +9,10 @@ and calls each one with real Bob scripts. Python standard library only.
 import base64
 import importlib.util
 import json
+import ntpath
 import os
 import queue
+import re
 import shutil
 import struct
 import subprocess
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import threading
 import zlib
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -156,6 +159,10 @@ def test_protocol(c):
 def test_tools(c, d):
     r = c.call("spec", {})
     check("Bob-Pipe" in body(r) and not r["result"]["isError"], "spec returns the language reference")
+    r = c.call("spec", {"topic": "materials"})
+    check("subsurface" in body(r) and "Bob-Pipe" not in body(r), "spec: one topic")
+    r = c.call("spec", {"topic": "nope"})
+    check(r["result"]["isError"], "spec: unknown topic is a tool error")
 
     r = c.call("eval", {"script": "box(10,10", "cwd": d})
     check(r["result"]["isError"] and "line" in body(r), "eval: syntax error comes back as a tool error: " + body(r))
@@ -185,6 +192,14 @@ def test_tools(c, d):
     check(img and png_size(base64.b64decode(img[0]["data"])) == (160, 90), "render: small image sent as is")
     check("wrote: " + path in body(r), "render: reports the path")
 
+    if os.name == "nt":  # The Docker shim on other platforms may not mount the parent of cwd.
+        work = os.path.join(d, "work")
+        os.mkdir(work)
+        r = c.call("render", {"script": SCENE, "out": "../outside.png", "size": "32x32", "spp": 1, "cwd": work})
+        path = os.path.join(d, "outside.png")
+        check(os.path.isfile(path) and "wrote: " + path in body(r) and len(images(r)) == 1,
+              "render: PNG outside cwd reported and shown")
+
     r = c.call("render", {"script": SCENE, "out": "wide.png", "size": "1800x120", "spp": 1, "cwd": d})
     img = images(r)
     w, h = png_size(base64.b64decode(img[0]["data"])) if img else (0, 0)
@@ -193,6 +208,22 @@ def test_tools(c, d):
         raw = base64.b64decode(img[0]["data"])
         idat = raw[33 + 8 : -12]
         check(len(zlib.decompress(idat)) == (w * 3 + 1) * h, "render: shrunk PNG is valid")
+
+    r = c.call("render", {"script": SCENE + "render(transparent=true)\n", "out": "clear.png", "size": "1024x576", "spp": 1, "cwd": d})
+    img = images(r)
+    raw = base64.b64decode(img[0]["data"]) if img else b""
+    w, h = png_size(raw) if img else (0, 0)
+    check(img and w == 512 and raw[25] == 6 and len(zlib.decompress(raw[41:-12])) == (w * 4 + 1) * h,
+          "render: transparent PNG shrunk as RGBA")
+
+    r = c.call("render", {"script": SCENE + "render(size=(1280,720))\n", "out": "pv.png", "preview": True, "cwd": d})
+    img = images(r)
+    check(img and png_size(base64.b64decode(img[0]["data"])) == (400, 225), "render: preview is 400 px wide")
+    r = c.call("render", {"script": SCENE, "out": "big.png", "size": "1024x576", "spp": 1, "cwd": d})
+    img = images(r)
+    check(img and png_size(base64.b64decode(img[0]["data"]))[0] == 512, "render: shown 512 px wide by default")
+    r = c.call("render", {"script": SCENE, "out": "none.png", "size": "64x36", "spp": 1, "show": 0, "cwd": d})
+    check(not images(r) and not r["result"]["isError"], "render: show=0 sends no picture")
 
     r = c.call("render", {"script": SCENE + "b = box(1,1,1) | rot(0,0,90*t) | move(0,0,1)\n",
                           "out": "spin.png", "size": "32x32", "spp": 1, "frames": 3, "cwd": d})
@@ -210,13 +241,38 @@ def test_tools(c, d):
     check(r["result"]["isError"] and "at most" in body(r), "render: bob's own error reaches the agent")
 
 
+def test_batch(c, d):
+    sized = "w = 2\nh = 1\nplate = box(w, h, 0.2) | mat(\"steel\")\n"
+    r = c.call("eval", {"script": sized, "sets": [{"w": 1}, {"w": 3, "h": 2}, "w=0"], "out_dir": "var", "cwd": d})
+    lines = body(r).splitlines()
+    reps = [json.loads(x) for x in lines[1:]]
+    check(lines[0].startswith("2/3 ok") and r["result"]["isError"], "batch: one failing variant does not stop the others")
+    check([x["name"] for x in reps] == ["model_0", "model_1", "model_2"] and not reps[2]["ok"], "batch: one line per variant, in order")
+    check([x["parts"]["plate"]["bbox_max"][:2] for x in reps[:2]] == [[0.5, 0.5], [1.5, 1]], "batch: sets replace the variables")
+    one = c.call("eval", {"script": sized.replace("w = 2\nh = 1", "w = 3\nh = 2"), "out": ["one.glb"], "cwd": d})
+    same = open(os.path.join(d, "var", "model_1.glb"), "rb").read() == open(os.path.join(d, "one.glb"), "rb").read()
+    check(not one["result"]["isError"] and same, "batch: a variant's GLB is byte-identical to the single run")
+    r = c.call("eval", {"scripts": {"cup": JOINED, "plate": SCENE}, "out_dir": "many", "ext": ["glb", "stl"], "cwd": d})
+    check(not r["result"]["isError"] and body(r).startswith("2/2 ok")
+          and all(os.path.isfile(os.path.join(d, "many", f)) for f in ("cup.glb", "cup.stl", "plate.glb", "plate.stl")),
+          "batch: several scripts, several formats")
+    check(not [f for f in os.listdir(d) if f.startswith(".bob-batch-")], "batch: leaves no temporary scripts")
+    r = c.call("eval", {"script": sized, "sets": [{"depth": 1}], "cwd": d})
+    check(r["result"]["isError"] and "no top-level" in body(r), "batch: an unknown variable is an error")
+    r = c.call("eval", {"scripts": {"../x": sized}, "cwd": d})
+    check(r["result"]["isError"], "batch: a name with a path is refused")
+
+
 def test_timeout_and_cancel(d):
     if os.name == "nt":
-        return
-    fake = os.path.join(d, "slowbob")
-    with open(fake, "w") as f:
-        f.write("#!/bin/sh\nexec sleep 30\n")
-    os.chmod(fake, 0o755)
+        fake = os.path.join(d, "slowbob.cmd")
+        with open(fake, "w", encoding="ascii") as f:
+            f.write('@"%s" -c "import time; time.sleep(30)"\r\n' % sys.executable)
+    else:
+        fake = os.path.join(d, "slowbob")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\nexec sleep 30\n")
+        os.chmod(fake, 0o755)
     c = Client({"BOB": fake, "BOB_MCP_TIMEOUT": "6"})
     notes = []
     r = c.request("tools/call", {"name": "eval", "_meta": {"progressToken": 7},
@@ -237,12 +293,77 @@ def test_timeout_and_cancel(d):
     c.close()
 
 
+def test_cancel_before_worker_starts():
+    server = load_server()
+    dispatched, evaluations, replies = [], [], []
+
+    class DelayedThread:
+        def __init__(self, *, target, args, daemon):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            dispatched.append(self.run)
+
+    def evaluate(args, job):
+        evaluations.append(args)
+        return [], False
+
+    server.HANDLERS["eval"] = evaluate
+    with patch.object(server.threading, "Thread", DelayedThread), patch.object(server, "send", replies.append):
+        server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "eval", "arguments": {"script": "box(1,1,1)"}}})
+        server.handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        dispatched.pop()()
+    check(not evaluations and not replies, "cancel before dispatch neither calls Bob nor sends a result")
+    check(not server._jobs, "cancel before dispatch leaves no active job")
+
+
+def test_thin_png_shrink(d):
+    m = load_server()
+    rgb_path = os.path.join(d, "thin_rgb.png")
+    with open(rgb_path, "wb") as f:
+        f.write(m.png_write(1024, 1, 3, 2, [bytes([100, 150, 200] * 1024)]))
+    data, note = m.png_for_agent(rgb_path, 512)
+    w, h, ch, _, rows = m.png_read(data)
+    check((w, h, ch) == (512, 1, 3) and rows[0][:3] == bytes([100, 150, 200]) and "512x1" in (note or ""),
+          "png: thin RGB banner shrinks to 512x1 instead of 512x0")
+
+    rgba_path = os.path.join(d, "thin_rgba.png")
+    with open(rgba_path, "wb") as f:
+        f.write(m.png_write(1600, 2, 4, 6, [bytes([200, 40, 80, 128] * 1600)] * 2))
+    data, note = m.png_for_agent(rgba_path, 512)
+    w, h, ch, _, rows = m.png_read(data)
+    check((w, h, ch) == (400, 1, 4) and rows[0][:4] == bytes([200, 40, 80, 128]) and "400x1" in (note or ""),
+          "png: thin RGBA banner shrinks to 400x1 with alpha preserved")
+
+
+def test_preview_edges():
+    m = load_server()
+    for ch in (3, 4):
+        alpha = b"\xff" if ch == 4 else b""
+        black = bytes(3) + alpha
+        red = bytes([255, 0, 0]) + alpha
+        green = bytes([0, 255, 0]) + alpha
+        rows = [black * 4 + red] * 4 + [green * 5]
+        w, h, preview = m.png_shrink(5, 5, ch, rows, 2)
+        check((w, h) == (2, 2) and preview == [
+            black + bytes([85, 0, 0]) + alpha,
+            bytes([0, 85, 0]) + alpha + bytes([57, 85, 0]) + alpha,
+        ], "png: include bottom and right edges for %d channels" % ch)
+    rows = [bytes(12)] * 2 + [bytes(8) + bytes([255, 0, 0, 255])]
+    check(m.png_shrink(3, 3, 4, rows, 2)[2] == [bytes([255, 0, 0, 28])],
+          "png: weight the last pixel by alpha over the full source area")
+
+
 def test_windows_paths(d):
     m = load_server()
     cwd = r"C:\Users\ann\proj"
     check(m.bob_path(r"C:\Users\ann\proj\out\a.png", cwd, "wsl", nt=True)[0] == "out/a.png", "win: inside cwd -> relative")
     check(m.bob_path(r"out\a.png", cwd, "wsl", nt=True) == ("out/a.png", r"C:\Users\ann\proj\out\a.png"), "win: relative stays")
     check(m.bob_path(r"D:\renders\a.png", cwd, "wsl", nt=True)[0] == "/mnt/d/renders/a.png", "win: other drive -> /mnt/d")
+    written = ["/mnt/d/renders/a_0000.png", "/mnt/d/renders/a_0001.png"]
+    check(m.render_paths(cwd, r"D:\renders\a.png", written, path=ntpath) ==
+          [r"D:\renders\a_0000.png", r"D:\renders\a_0001.png"], "win: numbered frames on another drive")
     check(m.bob_path(r"C:\Temp\a b.png", cwd, "wsl", nt=True)[0] == "/mnt/c/Temp/a b.png", "win: outside cwd -> /mnt/c")
     check(m.wsl_path(r"\\wsl.localhost\Ubuntu\home\ann\a.png") == "/home/ann/a.png", "win: \\\\wsl.localhost path")
     check(m.wsl_path(r"\\wsl$\Ubuntu\tmp") == "/tmp", "win: \\\\wsl$ path")
@@ -252,19 +373,31 @@ def test_windows_paths(d):
         check(False, "win: %% path through a generic bob.cmd is refused")
     except m.ToolError:
         check(True, "win: %% path through a generic bob.cmd is refused")
-    # The bob.cmd that tools/install.ps1 writes: run wsl.exe directly, with the same command.
+    # The bob.cmd that tools/install.ps1 writes (and the older form): run wsl.exe directly.
+    with open(os.path.join(ROOT, "tools", "install.ps1"), encoding="utf-8") as f:
+        ps1 = f.read()
+    m_cmd = re.search(r"(@wsl\.exe [^\r\n']+)", ps1)
+    check(m_cmd is not None, "win: install.ps1 defines a wsl.exe bob.cmd shim")
+    shims = [
+        ("legacy bob.cmd", '@wsl.exe -e sh -c "exec ~/.local/bin/bob \\"$@\\"" bob %*\r\n'),
+    ]
+    if m_cmd:
+        shims.append(("install.ps1 bob.cmd", m_cmd.group(1) + "\r\n"))
     shim = os.path.join(d, "bob.cmd")
-    with open(shim, "w") as f:
-        f.write('@wsl.exe -e sh -c "exec ~/.local/bin/bob \\"$@\\"" bob %*\r\n')
-    old, os.environ["BOB"] = os.environ.get("BOB"), shim
+    old = os.environ.get("BOB")
     try:
-        cmd, mode = m.find_bob()
+        for label, content in shims:
+            with open(shim, "w", encoding="ascii") as f:
+                f.write(content)
+            os.environ["BOB"] = shim
+            cmd, mode = m.find_bob()
+            check(mode == "wsl" and cmd == ["wsl.exe", "-e", "sh", "-c", 'exec ~/.local/bin/bob "$@"', "bob"],
+                  "win: %s is run as wsl.exe directly" % label)
     finally:
-        os.environ["BOB"] = old
-    check(mode == "wsl" and cmd == ["wsl.exe", "-e", "sh", "-c", 'exec ~/.local/bin/bob "$@"', "bob"],
-          "win: installer's bob.cmd is run as wsl.exe directly")
-    with open(os.path.join(ROOT, "tools", "install.ps1")) as f:
-        check("exec ~/.local/bin/bob" in f.read(), "win: install.ps1 still writes the bob.cmd this parses")
+        if old is None:
+            os.environ.pop("BOB", None)
+        else:
+            os.environ["BOB"] = old
 
 
 def main():
@@ -276,8 +409,12 @@ def main():
         c = Client(cwd=d)
         test_protocol(c)
         test_tools(c, d)
+        test_batch(c, d)
         c.close()
         test_timeout_and_cancel(d)
+        test_cancel_before_worker_starts()
+        test_thin_png_shrink(d)
+        test_preview_edges()
         test_windows_paths(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)

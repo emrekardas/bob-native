@@ -23,6 +23,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -35,70 +36,65 @@ LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 SUPPORTED = MODERN + LEGACY
 WINDOWS = os.name == "nt"
 IMAGE_BYTES = 700_000  # largest PNG sent back as-is (base64 grows it by a third)
-IMAGE_EDGE = 1568  # longest edge sent back as-is
+SHOW_WIDTH = 512  # default width of the picture sent back: images cost many tokens
 INSTRUCTIONS = (
-    "Bob models solid parts and renders scenes from short scripts. Call spec once to learn "
-    "the language. Use eval to build and check parts (fix any part that is not watertight or "
-    "has more components than meant, and act on warnings), then render to see the scene. "
-    "Relative paths are resolved against cwd."
+    "Bob builds solid parts and renders scenes from short scripts. Read spec once. eval checks "
+    "every part (fix parts not watertight or in more pieces than meant, and act on warnings); "
+    "render with preview=true to check the look. Relative paths are resolved against cwd."
 )
 
+CWD = {"type": "string", "description": "Working directory for relative paths"}
+SCRIPT = {"type": "string", "description": "Bob script"}
 TOOLS = [
     {
         "name": "spec",
-        "description": "Bob's language reference (`bob spec`). Read it once before writing scripts.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Bob's language reference. topic: none for the core, or materials, scene, anim, sculta, cli, all.",
+        "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}}},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "eval",
-        "description": "Run a Bob script and check every part (watertight, components, genus, "
-        "volume, bbox). Returns the JSON report and any warnings. `out` exports the last part, "
-        "or every part with scene=true.",
+        "description": "Run a script; returns each part's checks (watertight, volume, bbox; components if not 1, genus if not 0) "
+        "and warnings as JSON. out: files to export (.glb .stl .obj), the last part or all with scene=true. "
+        "Batch, one call for many models: scripts {name: script} and/or sets [{var: value}, ...] (variants of "
+        "script, each replacing the script's top-level var = ...); writes out_dir/<name>[_k].<ext>, one JSON line each.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "script": {"type": "string", "description": "Bob script text"},
-                "out": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Files to export: .glb, .stl or .obj",
-                },
-                "scene": {"type": "boolean", "description": "Export every part, not only the last"},
-                "cwd": {"type": "string", "description": "Working directory for relative paths"},
+                "script": SCRIPT,
+                "out": {"type": "array", "items": {"type": "string"}},
+                "scene": {"type": "boolean"},
+                "scripts": {"type": "object", "additionalProperties": {"type": "string"}},
+                "sets": {"type": "array", "items": {"type": ["object", "string"]}},
+                "out_dir": {"type": "string"},
+                "ext": {"type": "array", "items": {"type": "string"}, "description": "default [\"glb\"]"},
+                "cwd": CWD,
             },
-            "required": ["script"],
         },
     },
     {
         "name": "render",
-        "description": "Render a Bob script to .png, .gif or .y4m and return the written paths, "
-        "the part report and (for PNG) the picture. frames>1 animates; PNG frames are written "
-        "as name_0000.png and on.",
+        "description": "Render a script to out (.png .gif .y4m) and show the PNG. preview=true: small and fast. "
+        "show: width of the picture sent back (default 512, 0 for none). frames>1 animates.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "script": {"type": "string", "description": "Bob script text"},
-                "out": {"type": "string", "description": "Output file: .png, .gif or .y4m"},
-                "size": {"type": "string", "description": "WxH, e.g. 640x360"},
-                "spp": {"type": "integer", "description": "Samples per pixel"},
+                "script": SCRIPT,
+                "out": {"type": "string"},
+                "preview": {"type": "boolean"},
+                "size": {"type": "string", "description": "WxH"},
+                "spp": {"type": "integer"},
                 "frames": {"type": "integer"},
-                "cwd": {"type": "string", "description": "Working directory for relative paths"},
+                "show": {"type": "integer"},
+                "cwd": CWD,
             },
             "required": ["script", "out"],
         },
     },
     {
         "name": "inspect",
-        "description": "Check an existing .stl or .obj mesh (watertight, edges, genus, volume, bbox).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "cwd": {"type": "string", "description": "Working directory for relative paths"},
-            },
-            "required": ["path"],
-        },
+        "description": "Check an .stl or .obj mesh (watertight, edges, genus, volume, bbox).",
+        "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "cwd": CWD}, "required": ["path"]},
         "annotations": {"readOnlyHint": True},
     },
 ]
@@ -148,7 +144,7 @@ def find_bob():
                 text = f.read()
         except OSError:
             text = ""
-        m = re.search(r"wsl(?:\.exe)?\s+-e\s+sh\s+-c\s+\"exec\s+(\S+)\s", text, re.I)
+        m = re.search(r"wsl(?:\.exe)?\s+-e\s+sh\s+-c\s+\"[^\r\n]*?\bexec\s+(\S+)\s", text, re.I)
         if m:
             return ["wsl.exe", "-e", "sh", "-c", 'exec %s "$@"' % m.group(1), "bob"], "wsl"
         return [path], "cmd"
@@ -347,7 +343,7 @@ def png_read(data):
         pos += 12 + n
     w, h, depth, color, _, _, interlace = ihdr
     ch = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
-    if depth != 8 or ch is None or interlace:
+    if w < 1 or h < 1 or depth != 8 or ch is None or interlace:
         raise ValueError("unsupported PNG format")
     raw = zlib.decompress(b"".join(idat))
     stride = w * ch
@@ -384,15 +380,42 @@ def png_read(data):
 
 
 def png_shrink(w, h, ch, rows, k):
-    """Box-filters the image down by a whole factor k."""
-    ow, oh, kk = w // k, h // k, k * k
+    """Box-filters the image down by whole factors up to k, keeping at least 1 px per side.
+    RGBA colour is weighted by alpha, as bob writes straight alpha, so transparent edges keep
+    their colour."""
+    kx, ky = min(k, w), min(k, h)
+    ow, oh = w // kx, h // ky
+    # Fold partial boxes into the last column and row without changing preview dimensions.
+    last_x = (ow - 1) * kx
     out = []
     for oy in range(oh):
-        col = list(map(sum, zip(*rows[oy * k : (oy + 1) * k])))
+        band = rows[oy * ky : h if oy == oh - 1 else (oy + 1) * ky]
         line = bytearray(ow * ch)
-        for c in range(ch):
-            parts = [col[j * ch + c :: k * ch][:ow] for j in range(k)]
-            line[c::ch] = bytes((s + kk // 2) // kk for s in map(sum, zip(*parts)))
+        if ch == 4:
+            for ox in range(ow):
+                left = ox * kx
+                right = w if ox == ow - 1 else left + kx
+                area = (right - left) * len(band)
+                s = [0, 0, 0, 0]
+                for r in band:
+                    for i in range(left * 4, right * 4, 4):
+                        a = r[i + 3]
+                        s[0] += r[i] * a
+                        s[1] += r[i + 1] * a
+                        s[2] += r[i + 2] * a
+                        s[3] += a
+                if s[3]:
+                    line[ox * 4 : ox * 4 + 3] = bytes((v + s[3] // 2) // s[3] for v in s[:3])
+                line[ox * 4 + 3] = (s[3] + area // 2) // area
+        else:
+            col = list(map(sum, zip(*band)))
+            area = kx * len(band)
+            last_area = (w - last_x) * len(band)
+            for c in range(ch):
+                parts = [col[j * ch + c : last_x * ch : kx * ch] for j in range(kx)]
+                line[c : (ow - 1) * ch : ch] = bytes((s + area // 2) // area for s in map(sum, zip(*parts)))
+                tail = sum(col[last_x * ch + c :: ch])
+                line[(ow - 1) * ch + c] = (tail + last_area // 2) // last_area
         out.append(bytes(line))
     return ow, oh, out
 
@@ -410,21 +433,24 @@ def png_write(w, h, ch, color, rows):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
 
 
-def png_for_agent(path):
-    """The PNG at path as (bytes, note), shrunk when it is too big to send."""
+def png_for_agent(path, width=SHOW_WIDTH):
+    """The PNG at path as (bytes, note), shrunk by a whole factor to about width pixels wide
+    (and under IMAGE_BYTES)."""
     with open(path, "rb") as f:
         data = f.read()
     try:
         w, h = struct.unpack(">II", data[16:24])
     except struct.error:
         return None, "the PNG could not be read"
-    if len(data) <= IMAGE_BYTES and max(w, h) <= IMAGE_EDGE:
+    if w < 1 or h < 1:
+        return None, "the PNG could not be read"
+    k = max(1, -(-w // max(width, 1)))
+    if k == 1 and len(data) <= IMAGE_BYTES:
         return data, None
     try:
         w, h, ch, color, rows = png_read(data)
     except (ValueError, TypeError, zlib.error) as e:
         return None, "the PNG is too large to show (%s)" % e
-    k = max(1, -(-max(w, h) // 1024))
     while True:
         if k > 1:
             ow, oh, small = png_shrink(w, h, ch, rows, k)
@@ -444,24 +470,16 @@ def text(s):
     return {"type": "text", "text": s}
 
 
-def short(v):
-    """Floats to 6 significant digits: the same checks in fewer tokens."""
-    if isinstance(v, float):
-        return float("%.6g" % v)
-    if isinstance(v, dict):
-        return {k: short(x) for k, x in v.items()}
-    if isinstance(v, list):
-        return [short(x) for x in v]
-    return v
-
-
-def report(code, stdout, stderr):
-    """Bob's JSON report with its stderr (warnings, errors) in front; isError when it failed."""
+def report(code, stdout, stderr, drop=()):
+    """Bob's JSON report with its stderr (errors) in front; isError when it failed."""
     ok = code == 0
     try:
         rep = json.loads(stdout)
         ok = ok and not (isinstance(rep, dict) and rep.get("ok") is False)
-        stdout = json.dumps(short(rep), separators=(",", ":"))
+        if isinstance(rep, dict):
+            for k in drop:
+                rep.pop(k, None)
+        stdout = json.dumps(rep, separators=(",", ":"))
     except ValueError:
         pass
     parts = []
@@ -505,16 +523,19 @@ def prepare_out(p, cwd, mode, exts):
     return arg
 
 
-_spec_cache = []
+_spec_cache = {}
 
 
 def tool_spec(args, job):
-    if not _spec_cache:
-        code, out, err = run_bob(["spec"], default_dir_or_home(), None, 60, job)
+    topic = get_str(args, "topic") or ""
+    if not re.match(r"^[a-z]{0,12}$", topic):
+        raise ToolError("topic must be a word, such as materials")
+    if topic not in _spec_cache:
+        code, out, err = run_bob(["spec"] + ([topic] if topic else []), default_dir_or_home(), None, 60, job)
         if code != 0:
             raise ToolError((err or out).strip() or "bob spec failed")
-        _spec_cache.append(out)
-    return [text(_spec_cache[0])], False
+        _spec_cache[topic] = out
+    return [text(_spec_cache[topic])], False
 
 
 def default_dir_or_home():
@@ -522,7 +543,102 @@ def default_dir_or_home():
     return d if os.path.isdir(d) else os.path.expanduser("~")
 
 
+def bob_value(v):
+    """A JSON value as a Bob expression: a string is a Bob string, a list a tuple."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v)
+    if isinstance(v, list):
+        return "(" + ", ".join(bob_value(x) for x in v) + ("," if len(v) == 1 else "") + ")"
+    raise ToolError("set values are numbers, strings, booleans or lists")
+
+
+def variant(d):
+    """{"w": 1.2, "top": "steel"} as w=1.2;top="steel" (a string is passed on as it is)."""
+    if isinstance(d, str):
+        return d
+    if not isinstance(d, dict) or not d:
+        raise ToolError("each item of sets is an object such as {\"w\": 1.2} or a string w=1.2;h=2")
+    for k in d:
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
+            raise ToolError("%r is not a variable name" % k)
+    return ";".join("%s=%s" % (k, bob_value(v)) for k, v in d.items())
+
+
+def tool_batch(args, job):
+    """Many models in one bob run: scripts {name: script}, each with every variant in sets."""
+    scripts = args.get("scripts")
+    if scripts is None:
+        scripts = {"model": get_str(args, "script", True)}
+    elif args.get("script") is not None:
+        raise ToolError("give script or scripts, not both")
+    if not isinstance(scripts, dict) or not scripts or not all(isinstance(v, str) for v in scripts.values()):
+        raise ToolError("scripts must be an object {name: script}")
+    for n in scripts:
+        if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$", n):
+            raise ToolError("%r: a name is letters, digits, _ . -" % n)
+    sets = args.get("sets") or []
+    if not isinstance(sets, list):
+        raise ToolError("sets must be a list")
+    cwd = work_dir(args)
+    _, mode = find_bob()
+    argv = ["eval"]
+    for v in sets:
+        argv += ["--variant", variant(v)]
+    out_dir = get_str(args, "out_dir")
+    exts = args.get("ext") or ["glb"]
+    if isinstance(exts, str):
+        exts = [exts]
+    if out_dir:
+        arg, full = bob_path(out_dir, cwd, mode)
+        try:
+            os.makedirs(full, exist_ok=True)
+        except OSError as e:
+            raise ToolError("cannot create %s: %s" % (full, e))
+        argv += ["--out-dir", arg]
+        for e in exts:
+            if not isinstance(e, str) or e.lower().lstrip(".") not in ("glb", "stl", "obj", "png"):
+                raise ToolError("ext is glb, stl, obj or png")
+            argv += ["--ext", e.lower().lstrip(".")]
+    if args.get("scene"):
+        argv.append("--scene")
+    # The scripts go in a folder inside cwd, so that bob reaches them in Docker and WSL too.
+    tmp = tempfile.mkdtemp(prefix=".bob-batch-", dir=cwd)
+    try:
+        for name, src in scripts.items():
+            with open(os.path.join(tmp, name + ".pipe"), "w", encoding="utf-8") as f:
+                f.write(src)
+            argv.append(bob_path(os.path.join(tmp, name + ".pipe"), cwd, mode)[0])
+        n = len(scripts) * max(1, len(sets))
+        code, out, err = run_bob(argv, cwd, None, timeout_for(max(120, 30 * n)), job)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    lines, good = [], 0
+    for line in out.splitlines():
+        try:
+            rep = json.loads(line)
+        except ValueError:
+            continue
+        name = os.path.splitext(os.path.basename(rep.pop("script", "")))[0]
+        if sets:  # bob runs each script's variants in order: name_0, name_1, ...
+            name = "%s_%d" % (name, len(lines) % len(sets))
+        for key in ("elapsed_ms", "written", "set"):
+            rep.pop(key, None)
+        good += rep.get("ok") is True
+        lines.append(dict({"name": name}, **rep))
+    head = "%d/%d ok" % (good, n)
+    if out_dir:
+        head += "; files: %s/<name>.%s" % (os.path.normpath(os.path.join(cwd, out_dir)), "|".join(exts))
+    body = [head] + ([err.strip()] if err.strip() else []) + [json.dumps(x, separators=(",", ":")) for x in lines]
+    return [text("\n".join(body))], good < n
+
+
 def tool_eval(args, job):
+    if args.get("scripts") is not None or args.get("sets") is not None or args.get("out_dir") is not None:
+        return tool_batch(args, job)
     script = get_str(args, "script", True)
     cwd = work_dir(args)
     _, mode = find_bob()
@@ -538,10 +654,18 @@ def tool_eval(args, job):
         argv.append("--scene")
     argv.append("-")
     code, out, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(120), job)
-    msg, failed = report(code, out, err)
+    msg, failed = report(code, out, err, ("written",))
     if outs and not failed:
         msg += "\nwrote: " + ", ".join(os.path.normpath(os.path.join(cwd, o)) for o in outs)
     return [text(msg)], failed
+
+
+def render_paths(cwd, out, written, path=os.path):
+    """Bob writes every frame next to out. Keep the host directory, since Bob may
+    report a WSL path like /mnt/d/renders/a_0000.png, and take just the filenames."""
+    target = path.normpath(path.join(cwd, out))
+    parent = path.dirname(target)
+    return [path.join(parent, path.basename(w)) for w in written] or [target]
 
 
 def tool_render(args, job):
@@ -561,22 +685,26 @@ def tool_render(args, job):
     frames = get_int(args, "frames", 1, 10000)
     if frames:
         argv += ["--frames", str(frames)]
+    if args.get("preview"):
+        argv.append("--preview")
+    show = get_int(args, "show", 0, 8192)
+    show = SHOW_WIDTH if show is None else show
     argv.append("-")
     code, stdout, err = run_bob(argv, cwd, script.encode("utf-8"), timeout_for(900), job)
-    msg, failed = report(code, stdout, err)
+    msg, failed = report(code, stdout, err, ("written",))
     content = []
     if not failed:
         try:
             written = json.loads(stdout).get("written") or []
         except ValueError:
             written = []
-        host = [os.path.normpath(os.path.join(cwd, w)) for w in written] or [os.path.join(cwd, out)]
+        host = render_paths(cwd, out, written)
         shown = len(host) if len(host) <= 4 else 2
         names = host[:shown] + (["... (%d files)" % len(host), host[-1]] if shown < len(host) else [])
         msg = "wrote: " + ", ".join(names) + "\n" + msg
         first = host[0]
-        if first.lower().endswith(".png") and os.path.isfile(first):
-            data, note = png_for_agent(first)
+        if show and first.lower().endswith(".png") and os.path.isfile(first):
+            data, note = png_for_agent(first, show)
             if note:
                 msg += "\nimage " + note
             if data:
@@ -656,14 +784,13 @@ class Job:
         send({"jsonrpc": "2.0", "method": "notifications/progress", "params": p})
 
 
-def call_tool(rid, params):
+def call_tool(job, params):
+    rid = job.rid
     name = params.get("name")
     args = params.get("arguments") or {}
-    token = (params.get("_meta") or {}).get("progressToken")
-    job = Job(rid, token)
-    with _jobs_lock:
-        _jobs[rid] = job
     try:
+        if job.cancelled:
+            return
         if not isinstance(args, dict):
             raise ToolError("arguments must be an object")
         content, failed = HANDLERS[name](args, job)
@@ -743,7 +870,16 @@ def handle(msg):
         if params.get("name") not in HANDLERS:
             error(rid, -32602, "Unknown tool: %s" % params.get("name"))
             return
-        threading.Thread(target=call_tool, args=(rid, params), daemon=True).start()
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
+        job = Job(rid, token)
+        with _jobs_lock:
+            _jobs[rid] = job
+        try:
+            threading.Thread(target=call_tool, args=(job, params), daemon=True).start()
+        except RuntimeError:
+            with _jobs_lock:
+                _jobs.pop(rid, None)
+            error(rid, -32603, "Unable to start tool worker")
     elif method in ("resources/list", "prompts/list"):
         key = method.split("/")[0]
         result(rid, {key: [], "ttlMs": 3600000, "cacheScope": "public"})

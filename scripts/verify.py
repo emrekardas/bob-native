@@ -103,8 +103,14 @@ class Runner:
         self.timeout = args.timeout
         self.render_timeout = args.render_timeout
         self.mem = args.mem_mb
+        # Bob 0.1.10 shortened `eval --json` (plain fields left out, numbers rounded); `--full` keeps every
+        # field, exact, so a binary that has it is asked for it wherever --json is.
+        probe = self.run(["eval", "--full", "-"], stdin="b = box(1, 1, 1)\n")
+        self.full = probe["rc"] == 0 and '"verts":' in probe["out"]
 
     def run(self, argv, timeout=None, stdin=None):
+        if getattr(self, "full", False) and argv[:1] == ["eval"] and "--json" in argv:
+            argv = [("--full" if a == "--json" else a) for a in argv]
         t = time.perf_counter()
         try:
             p = subprocess.run([self.bob] + argv, cwd=self.cwd, capture_output=True, text=True, input=stdin,

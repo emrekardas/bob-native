@@ -1,5 +1,5 @@
 Copied verbatim by scripts/fetch_upstream.sh from https://github.com/bndrwe/bob
-ref:    607eab3f899356c2cc4068b8eb676f82909a0950
-commit: 607eab3f899356c2cc4068b8eb676f82909a0950
+ref:    5cb7dc1f640704612fa0dd576ab11752f8ec91ab
+commit: 5cb7dc1f640704612fa0dd576ab11752f8ec91ab
 paths:  skills/ tools/mcp/ LICENSE
 Do not edit these files by hand; rerun scripts/fetch_upstream.sh.
